@@ -208,3 +208,31 @@ The example assumes the last member declares the play target. Pkg resolves
 the selected member paths, including packages from nested Julia workspaces.
 A shared dependency resolving to a different source or version prevents
 launch. Use a new Julia process when switching sessions.
+
+## Release matrix
+
+The development branch also accepts workspace-based release plans. Choices
+use package names. They are stored locally under Git metadata and can be
+overridden for a preview with `release_matrix("navigation"; choices=...)`.
+
+```sh
+ramure plan publish navigation
+ramure release set navigation Game 2.0.0
+ramure release set navigation Physics patch
+ramure release check navigation
+```
+
+The matrix compares the current publication commit to the integrated
+Project.toml. A version entered by hand must increase and agree with the
+prepared project version. Blockers include dependency UUID disagreement,
+missing or incompatible bounds among members, tags and development paths.
+A proposal never rewrites another package's compatibility entries.
+
+`ramure integrate navigation --test` and `ramure publish navigation --test`
+execute project tests in disposable clones of the candidate commits. Use
+only on trusted code. The built-in tests run each package separately. For
+cross-project qualification pass a validator to `integrate!` or `publish!`
+that resolves and tests all candidate packages together. Publication requires
+both release branches to be unoccupied. Updates are local. Registry tags are
+deferred to TagBot. For standalone products `publish!(name; validate,
+tag_mode=:local)` creates local tags as part of the per-repository transaction.
