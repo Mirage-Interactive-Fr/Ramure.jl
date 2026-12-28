@@ -1,0 +1,148 @@
+"""Validate and return the extra dependency names supplied by a script target."""
+function target_extras(data, row)
+    extra = get(row, "extras", String[])
+    extra isa AbstractVector && all(x -> x isa String, extra) && allunique(extra) ||
+        invalid("Target extras must be an array of distinct dependency names")
+    for name in extra
+        ids = Set(get(section, name, nothing) for section in
+                  (table(data, k) for k in ("deps", "weakdeps", "extras")) if haskey(section, name))
+        length(ids) == 1 || invalid("Undeclared or ambiguous dependency: $name")
+    end
+    return String[extra...]
+end
+
+function absolute_source!(entry, root)
+    haskey(entry, "path") && (entry["path"] = realpath(joinpath(root, entry["path"])))
+    return entry
+end
+
+function manifest_data(file)
+    data = TOML.parsefile(file)
+    startswith(get(data, "manifest_format", ""), "2.") || invalid("Expected a Julia v2 manifest")
+    for rows in values(table(data, "deps")), row in rows
+        absolute_source!(row, dirname(file))
+    end
+    return data
+end
+
+function identities(manifest)
+    result = Dict{String,Any}()
+    for (name, rows) in table(manifest, "deps"), row in rows
+        id = row["uuid"]
+        haskey(result, id) && invalid("Duplicate UUID in manifest: $id")
+        result[id] = (name, (get(row, k, "") for k in
+            ("version", "path", "git-tree-sha1", "repo-url", "repo-rev", "repo-subdir"))...)
+    end
+    return result
+end
+
+function check_shared(primary, derived)
+    a, b = identities(primary), identities(derived)
+    for (uuid, value) in a
+        haskey(b, uuid) || continue
+        b[uuid] == value || invalid("Target changes version or source of $(first(value))")
+    end
+    for (id, value) in b, (other, original) in a
+        first(original) == first(value) && id != other &&
+            invalid("Inconsistent UUID for $(first(value))")
+    end
+end
+
+function target_project(root, data, extras)
+    deps = copy(table(data, "deps"))
+    for name in extras
+        for key in ("extras", "weakdeps")
+            src = table(data, key)
+            haskey(src, name) && (deps[name] = src[name])
+        end
+    end
+    sources = Dict{String,Any}()
+    for (name, source) in table(data, "sources")
+        haskey(deps, name) && (sources[name] = absolute_source!(copy(source), root))
+    end
+    if haskey(data, "name") && haskey(data, "uuid") && isfile(Base.project_file_path(joinpath(root, "Project.toml"), data["name"]))
+        deps[data["name"]] = data["uuid"]
+        sources[data["name"]] = Dict("path"=>root)
+    end
+    compat = filter(pair -> first(pair) == "julia" || haskey(deps, first(pair)), table(data, "compat"))
+    return Dict{String,Any}("deps"=>deps, "compat"=>compat, "sources"=>sources)
+end
+
+function child_julia()
+    binary = joinpath(Sys.BINDIR, Sys.iswindows() ? "julia.exe" : "julia")
+    return get(ENV, "RAMURE_JULIA", isfile(binary) ? binary : "julia")
+end
+
+function julia_command(dir, args)
+    cmd = Cmd([child_julia(), "--startup-file=no", "--history-file=no", "--project=$dir", args...])
+    return addenv(cmd, "JULIA_LOAD_PATH" => (Sys.iswindows() ? "@;@stdlib" : "@:@stdlib"))
+end
+
+function materialize(dir, project, seed)
+    mkdir(dir)
+    open(joinpath(dir, "Project.toml"), "w") do io
+        TOML.print(io, project; sorted=true)
+    end
+    manifest = joinpath(dir, "Manifest.toml")
+    if !isnothing(seed)
+        open(manifest, "w") do io
+            TOML.print(io, seed; sorted=true)
+        end
+    end
+    code = "using Pkg; VERSION.major == $(VERSION.major) && VERSION.minor == $(VERSION.minor) || error(\"Target Julia minor differs from host\"); Pkg.resolve(;io=devnull); Pkg.instantiate(;allow_autoprecomp=false,io=devnull)"
+    run(julia_command(dir, ["-e", code]))
+    return manifest_data(manifest)
+end
+
+# Use project-local scratch only when Git actually ignores it. Never follow a
+# pre-existing link or reuse an arbitrary directory as the generated environment.
+function scratch_parent(root)
+    dir = joinpath(root, ".ramure", "env")
+    for path in (dirname(dir), dir)
+        islink(path) && invalid("Linked scratch directory: $path")
+    end
+    if ispath(joinpath(root, ".git")) &&
+       success(pipeline(`git --no-optional-locks -C $root check-ignore -q -- .ramure/env/Project.toml`;
+                        stdout=devnull, stderr=devnull))
+        mkpath(dir)
+        return dir
+    end
+    return tempdir()
+end
+
+"""
+    with_target(f, name; root=pwd())
+
+Resolve a disposable execution environment for a trusted target. Call
+`f(directory, script)` only if all shared manifest identities match. The
+environment exists exclusively during the callback.
+"""
+function with_target(f, name; root=pwd())
+    p = read_project(root)
+    haskey(p.targets, name) || invalid("Unknown target: $name")
+    project = joinpath(p.root, "Project.toml")
+    data = TOML.parsefile(project)
+    row = data["ramure"]["targets"][name]
+    extra = target_extras(data, row)
+    file = Base.project_file_manifest_path(project)
+    if isnothing(file) && (haskey(data, "workspace") || !isnothing(Base.base_project(project)))
+        invalid("Instantiate the Julia workspace before preparing targets")
+    end
+    return mktempdir(scratch_parent(p.root)) do scratch
+        primary = isnothing(file) ? materialize(joinpath(scratch, "base"), target_project(p.root, data, String[]), nothing) :
+                  manifest_data(file)
+        env = joinpath(scratch, "target")
+        resolved = materialize(env, target_project(p.root, data, extra), primary)
+        check_shared(primary, resolved)
+        f(env, p.targets[name])
+    end
+end
+
+"""Run a named script in a new Julia process rooted at the owning project."""
+function run_target(name; root=pwd(), args=String[])
+    with_target(name; root) do env, file
+        command = julia_command(env, [file, args...])
+        run(Cmd(command; dir=realpath(root)))
+    end
+    return nothing
+end

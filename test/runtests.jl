@@ -147,3 +147,35 @@ end
         end
     end
 end
+
+@testset "disposable environments" begin
+    mktempdir() do root
+        project = joinpath(root, "Project.toml")
+        text = """
+        [deps]
+        Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+        [extras]
+        Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+        [compat]
+        julia = "1.13"
+        [ramure.targets.demo]
+        script = "demo.jl"
+        extras = ["Test"]
+        """
+        write(project, text)
+        write(joinpath(root, "demo.jl"), """
+        using Test, Dates
+        @test ARGS == ["some text"]
+        @test LOAD_PATH == ["@", "@stdlib"]
+        @test realpath(pwd()) == realpath(@__DIR__)
+        @test Date(2026,1,1) isa Date
+        """)
+        @test isnothing(run_target("demo"; root, args=["some text"]))
+        @test read(project, String) == text
+        @test sort(readdir(root)) == ["Project.toml", "demo.jl"]
+        write(project, replace(text, "[\"Test\"]"=>"[\"Absent\"]"))
+        @test_throws ArgumentError read_project(root)
+    end
+    manifest(ver) = Ramure.TOML.parse("[[deps.A]]\nuuid = \"abc\"\nversion = \"$ver\"")
+    @test_throws ArgumentError Ramure.check_shared(manifest("1.0.0"), manifest("1.0.1"))
+end

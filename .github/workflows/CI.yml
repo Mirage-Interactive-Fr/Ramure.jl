@@ -34,6 +34,8 @@ jobs:
           @assert TOML.parsefile("Project.toml") == before
       - name: Check Ramure with Ramure
         run: julia --startup-file=no --project=. -m Ramure check --ci
+      - name: Run a target with its declared extras
+        run: julia --startup-file=no --project=. -m Ramure run test
       - name: Verify the settings survive a Pkg rewrite
         shell: julia --startup-file=no --project=. {0}
         run: |
