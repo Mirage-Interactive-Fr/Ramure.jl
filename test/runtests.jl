@@ -216,3 +216,59 @@ end
         @test inspect_repo(dest).dirty
     end
 end
+
+@testset "mixed product and package releases" begin
+    mktempdir() do root
+        libs = repo(root, "Lib")
+        game = repo(root, "Game"; app=true)
+        run(`git init -q $root`)
+        write(joinpath(root, "Project.toml"), """
+        [ramure.repositories.Lib]
+        path = "Lib"
+        origin = $(repr(libs * ".git"))
+        [ramure.repositories.Game]
+        path = "Game"
+        origin = $(repr(game * ".git"))
+        [ramure.features.nav]
+        members = ["Game", "Lib"]
+        """)
+        id = "13ae42b8-6e9a-471d-b42c-bb6d0276b65c"
+        for p in (libs, game)
+            file = joinpath(p,"Project.toml")
+            if p == libs
+                write(file, "uuid = \"$id\"\n" * read(file,String))
+                run(`git -C $p commit -qam identity`)
+                run(`git -C $p update-ref refs/heads/main HEAD`)
+            end
+            new = p == libs ? "0.5.3" : "2.0.0"
+            write(file,replace(read(file,String),"0.5.2"=>new))
+            if p == game
+                open(file,"a") do io
+                    println(io,"\n[deps]\nLib = \"$id\"\n[compat]\nLib = \"0.5\"")
+                end
+            end
+            run(`git -C $p commit -qam version`)
+            run(`git -C $p switch -qc feature/nav`)
+            remote = p * ".git"
+            run(`git clone -q --bare $p $remote`)
+            run(`git -C $p remote set-url origin $remote`)
+            run(`git -C $p fetch -q origin`)
+        end
+        plan = release_matrix("nav"; root)
+        @test [r.name for r in plan] == ["Lib","Game"]
+        @test [r.proposed for r in plan] == [v"0.5.3",v"2"]
+        @test release_check(plan)
+        set_release!(root, "nav", "Lib", :major)
+        @test_throws ArgumentError release_check(release_matrix("nav"; root))
+        set_release!(root, "nav", "Lib", :patch)
+        set_release!(root, "nav", "Game", "2.0.0")
+        @test release_check(release_matrix("nav"; root))
+        @test_throws ArgumentError publish!("nav"; root, validate=rows -> false)
+        @test isempty(Ramure.git(game,"tag"))
+        @test publish!("nav"; root, tag_mode=:local, validate=rows -> length(rows)==2)["complete"]
+        @test Ramure.git(game,"tag") == "v2.0.0"
+        @test Ramure.git(libs,"tag") == "v0.5.3"
+        @test Ramure.headref(libs,"main") == Ramure.headref(libs,"dev")
+        @test resume_publication!("nav";root)["complete"]
+    end
+end

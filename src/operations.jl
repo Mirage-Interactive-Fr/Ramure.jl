@@ -199,3 +199,26 @@ function resume!(name, members=feature_members(name))
         return apply_group(file, data, group)
     end
 end
+
+# Use fresh worktrees instead of git archive: export-ignore and export-subst
+# attributes must not change the tree under test. Never remove a user checkout.
+function test_candidates(rows)
+    mktempdir() do directory
+        paths = String[]
+        for (i, row) in enumerate(rows)
+            path = joinpath(directory, string(i))
+            # The clone owns all of its refs and its own index. Shared local
+            # objects are read through alternates, never through writable links.
+            root = row["root"]
+            run(`git clone --quiet --shared --no-checkout -- $root $path`)
+            git(path, "switch", "--quiet", "--detach", row["candidate"])
+            inspect_repo(path).head == row["candidate"] || invalid("Unexpected candidate")
+            push!(paths, path)
+        end
+        for path in paths
+            cmd = julia_command(path, ["-e", "using Pkg; Pkg.test()"])
+            run(Cmd(cmd; dir=path))
+        end
+        return true
+    end
+end

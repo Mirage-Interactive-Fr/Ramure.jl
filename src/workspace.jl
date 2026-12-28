@@ -36,7 +36,7 @@ function feature_members(name, root=get(ENV, "RAMURE_WORKSPACE", pwd()))
         return [dir => git(dir, "remote", "get-url", "origin")]
     end
     feature = table(features, name)
-    checkkeys(feature, ("members", "depends_on"), "feature $name")
+    checkkeys(feature, ("members", "depends_on", "releases"), "feature $name")
     names = toposort(get(feature, "members", nothing), table(feature, "depends_on"))
     repos = table(cfg, "repositories")
     members = Pair{String,String}[]

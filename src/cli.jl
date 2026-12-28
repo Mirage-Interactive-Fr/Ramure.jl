@@ -5,6 +5,11 @@ ramure checkout NAME [--dry-run | --isolated]
 ramure resume NAME
 ramure check [--ci]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
+ramure plan publish FEATURE
+ramure release set FEATURE PACKAGE CHANGE
+ramure release check FEATURE
+ramure integrate NAME --test
+ramure publish NAME --test
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
 
 CHANGE is fix, feature, breaking, patch, minor, major or X.Y.Z.
@@ -63,6 +68,20 @@ function cli(args, io)
         for r in plan_checkout(args[3], arguments(args, 4))
             println(io, r.action, " ", r.branch, " ", r.root, " base=", r.base, " tip=", r.tip)
         end
+    elseif length(args) == 3 && args[3] == "--test" && first(args) in ("integrate","publish")
+        first(args) == "integrate" ? integrate!(args[2]; validate=test_candidates) : publish!(args[2]; validate=test_candidates)
+        println(io, "Completed local ", first(args), " for ", args[2])
+    elseif length(args) == 5 && args[1:2] == ["release", "set"]
+        set_release!(get(ENV, "RAMURE_WORKSPACE", pwd()), args[3], args[4], args[5])
+    elseif length(args) == 3 && args[1:2] in (["plan", "publish"], ["release", "check"])
+        rows = release_matrix(args[3])
+        for row in rows
+            println(io, row.name, " ", row.previous, " -> ", row.proposed, " ", row.action)
+            for msg in row.blockers
+                println(io, "  ! ", msg)
+            end
+        end
+        first(args) == "release" && release_check(rows)
     elseif length(args) >= 2 && args[1:2] == ["plan", "publish"]
         pairs = Pair{String,Union{String,Symbol}}[]
         for (dir, change) in arguments(args, 3)
