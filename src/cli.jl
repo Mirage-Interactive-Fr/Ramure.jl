@@ -1,7 +1,7 @@
 const USAGE = """
 ramure status [julia]
 ramure run TARGET [ARGS ...]
-ramure checkout NAME [--dry-run]
+ramure checkout NAME [--dry-run | --isolated]
 ramure resume NAME
 ramure check [--ci]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
@@ -39,6 +39,13 @@ function cli(args, io)
         println(io, "Project settings valid")
     elseif length(args) in (2,3) && args[1] == "checkout"
         members = feature_members(args[2])
+        if length(args) == 3 && args[3] == "--isolated"
+            session = open_session!(args[2], members)
+            for (path, _) in session.members
+                println(io, path)
+            end
+            return 0
+        end
         if length(args) == 3
             args[3] == "--dry-run" || invalid(USAGE)
             for row in plan_checkout(args[2], members)
@@ -76,7 +83,7 @@ function @main(args::Vector{String})
         return cli(args, Core.stdout)
     catch e
         e isa InterruptException && rethrow()
-        println(Core.stderr, "ramure: ", e isa ArgumentError && e.msg isa String ? e.msg::String : "check the project and local Git references")
+        println(stderr, "ramure: ", sprint(showerror, e))
         return 1
     end
 end

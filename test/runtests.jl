@@ -179,3 +179,40 @@ end
     manifest(ver) = Ramure.TOML.parse("[[deps.A]]\nuuid = \"abc\"\nversion = \"$ver\"")
     @test_throws ArgumentError Ramure.check_shared(manifest("1.0.0"), manifest("1.0.1"))
 end
+
+@testset "isolated sessions keep the primary checkouts" begin
+    mktempdir() do parent
+        root = repo(parent, "Library")
+        uuid = "321eb832-fa6e-410b-8325-48567ab5ce5c"
+        project = joinpath(root, "Project.toml")
+        write(project, "uuid = \"$uuid\"\n" * read(project, String))
+        mkdir(joinpath(root, "src"))
+        write(joinpath(root, "src", "Library.jl"), "module Library\nanswer() = 0\nend")
+        run(`git -C $root add .`)
+        run(`git -C $root commit -qm package`)
+        run(`git -C $root update-ref refs/remotes/origin/dev HEAD`)
+        origin = root * ".git"
+        run(`git clone -q --bare $root $origin`)
+        run(`git -C $root remote set-url origin $origin`)
+        original = inspect_repo(root)
+        group = [root => origin]
+        session = open_session!("example", group; parent)
+        @test inspect_repo(root) == original
+        dest = only(session.members).first
+        @test inspect_repo(dest).branch == "feature/example"
+        @test open_session!("example", group; parent).directory == session.directory
+        @test session_sources(session)[uuid] == realpath(dest)
+        write(joinpath(dest, "src", "Library.jl"), "module Library\nanswer() = 42\nend")
+        projectroot = mkdir(joinpath(parent,"consumer"))
+        write(joinpath(projectroot,"Project.toml"), """
+        [deps]
+        Library = "$uuid"
+        [ramure.targets.test]
+        script = "test.jl"
+        """)
+        write(joinpath(projectroot,"test.jl"), "using Library; @assert Library.answer() == 42")
+        @test isnothing(run_target("test"; root=projectroot, session))
+        @test inspect_repo(root) == original
+        @test inspect_repo(dest).dirty
+    end
+end

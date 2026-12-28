@@ -5,10 +5,12 @@ version = "0.2.0"
 license = "EUPL-1.2"
 
 [deps]
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 FileWatching = "7b1f6079-737a-58dc-b8bc-7a2ca5c1b5ee"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
 [compat]
+SHA = "0.7, 1"
 FileWatching = "1"
 TOML = "1"
 julia = "1.13"
