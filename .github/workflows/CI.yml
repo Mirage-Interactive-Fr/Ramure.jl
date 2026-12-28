@@ -1,0 +1,43 @@
+name: CI
+on:
+  push:
+    branches: [main, dev, "feature/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: Julia ${{ matrix.julia }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        julia: ['1.13', '1.14.0-rc1']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.julia }}
+      - name: Test and verify project metadata
+        shell: julia --startup-file=no --project=. {0}
+        run: |
+          using Pkg, TOML
+          before = TOML.parsefile("Project.toml")
+          Pkg.test()
+          @assert TOML.parsefile("Project.toml") == before
+      - name: Check Ramure with Ramure
+        run: julia --startup-file=no --project=. -m Ramure check --ci
+      - name: Verify the settings survive a Pkg rewrite
+        shell: julia --startup-file=no --project=. {0}
+        run: |
+          using Pkg, TOML
+          before = TOML.parsefile("Project.toml")
+          Pkg.compat("julia", "1.13.0 - 1")
+          @assert TOML.parsefile("Project.toml")["ramure"] == before["ramure"]

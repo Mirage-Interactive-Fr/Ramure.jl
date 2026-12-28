@@ -1,0 +1,96 @@
+name: Binaries
+on:
+  push:
+    tags: ['v*']
+  workflow_run:
+    workflows: [TagBot]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to package (empty to test only)
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  source:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.version.outputs.ref }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ inputs.tag }}
+        run: |
+          set -eu
+          tag="$REQUEST"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then tag="$GITHUB_REF_NAME"; fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          fi
+          ref="$GITHUB_SHA"
+          if [[ -n "$tag" ]]; then
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+  native:
+    needs: source
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.source.outputs.ref }}
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13.5'
+      - name: Build standalone CLI
+        shell: bash
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
+          JULIA_NUM_PRECOMPILE_TASKS: '2'
+        run: |
+          set -eu
+          julia --startup-file=no -e 'using TOML; v=TOML.parsefile("Project.toml")["version"]; @assert isempty(ENV["TAG"]) || ENV["TAG"] == "v"*v'
+          julia --startup-file=no --project=compiler -e 'using Pkg; Pkg.add(PackageSpec(name="JuliaC", version="0.3.9"))'
+          julia --startup-file=no --project=compiler -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe ramure --bundle bundle --trim=no .
+          bundle/bin/ramure --version
+          bundle/bin/ramure check --ci
+          bundle/bin/ramure status
+          cp LICENSE README.md bundle/
+          tar -czf "ramure-$RUNNER_OS-$RUNNER_ARCH.tar.gz" -C bundle .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ramure-${{ matrix.os }}
+          path: ramure-*.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+  publish:
+    needs: [source, native]
+    if: needs.source.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Attach verified archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.source.outputs.tag }}
+        run: |
+          set -eu
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "${{ needs.source.outputs.ref }}"
+          sha256sum ramure-*.tar.gz > SHA256SUMS
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" ramure-*.tar.gz SHA256SUMS
