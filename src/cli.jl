@@ -1,11 +1,13 @@
 const USAGE = """
 ramure status [julia]
+ramure checkout NAME [--dry-run]
+ramure resume NAME
 ramure check [--ci]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
 
 CHANGE is fix, feature, breaking, patch, minor, major or X.Y.Z.
-All operations are read-only and use local Git refs."""
+Plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
 
 function arguments(args, first)
     n = length(args) - first + 1
@@ -17,12 +19,13 @@ function cli(args, io)
     if isempty(args) || args == ["--help"] || args == ["-h"]
         println(io, USAGE)
     elseif args == ["--version"]
-        println(io, "ramure 0.1.0")
+        println(io, "ramure 0.2.0")
     elseif args == ["status"]
         r = inspect_repo()
         println(io, isempty(r.branch) ? "(detached)" : r.branch, " ", r.head, r.dirty ? " dirty" : " clean")
     elseif args == ["status", "julia"] || args == ["check"] || args == ["check", "--ci"]
         p = read_project()
+        validate_workspace(p.root)
         check_branch(p.root, p.integration)
         check_branch(p.root, p.publication)
         println(io, p.name, " ", something(p.version, "unversioned"), " ", p.kind)
@@ -31,6 +34,20 @@ function cli(args, io)
             println(io, name, " ", relpath(p.targets[name], p.root))
         end
         println(io, "Project settings valid")
+    elseif length(args) in (2,3) && args[1] == "checkout"
+        members = feature_members(args[2])
+        if length(args) == 3
+            args[3] == "--dry-run" || invalid(USAGE)
+            for row in plan_checkout(args[2], members)
+                println(io, row.action, " ", row.root, " ", row.branch, " ", row.tip)
+            end
+        else
+            checkout!(args[2], members)
+            println(io, "Selected feature/", args[2])
+        end
+    elseif length(args) == 2 && args[1] == "resume"
+        resume!(args[2])
+        println(io, "Completed ", args[2])
     elseif length(args) >= 2 && args[1:2] == ["plan", "checkout"]
         length(args) >= 3 || invalid("Missing feature")
         for r in plan_checkout(args[3], arguments(args, 4))
