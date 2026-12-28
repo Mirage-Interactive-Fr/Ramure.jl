@@ -6,9 +6,10 @@ Plan work across Julia packages in separate Git repositories. Ramure checks
 each repository's own integration branch and proposes a version for each
 deliverable. A game can ship a major release while a library ships a patch.
 
-**0.1 is read-only.** All checks use local data. No command fetches, stashes,
-changes branches, modifies project files, creates tags or pushes to a forge.
-A successful plan describes a point in time. Revalidate it before making changes.
+**Development branch**. Version 0.1 ships read-only planning. The 0.2 branch
+adds explicit local checkout, integration and recovery. No command pushes,
+stashes or fetches. Previews use local tracking refs. A successful plan
+describes a point in time and must be revalidated before writing.
 
 ## Install
 
@@ -104,3 +105,60 @@ register it. TagBot tags the registered commit. CI runs the project's own
 `ramure check --ci` alongside tests on Linux, macOS and Windows.
 
 Distributed under the [European Union Public Licence 1.2](LICENSE).
+
+## Coordinated work on the development branch
+
+Declare a feature once in a trusted workspace Project.toml. The workspace may
+sit outside all source checkouts. Refer to it with `RAMURE_WORKSPACE` when
+launching from a different directory.
+
+```toml
+[ramure.repositories.Physics]
+path = "./Physics"
+origin = "https://example.org/studio/Physics.jl.git"
+
+[ramure.repositories.Game]
+path = "./Game"
+origin = "https://example.org/studio/Game.jl.git"
+
+[ramure.features.navigation]
+members = ["Game", "Physics"]
+
+[ramure.features.navigation.depends_on]
+Game = ["Physics"]
+```
+
+```sh
+ramure checkout navigation --dry-run
+ramure checkout navigation
+```
+
+The second command contacts each origin and changes the listed checkouts
+in dependency order. A project without a repository inventory defaults to
+its own checkout. Dependencies never extend the member list. A missing
+member, dependency cycle or dirty tree blocks the group. Run only on trusted
+repositories with trusted Git settings and hooks.
+
+After committing the work, use the library to inspect candidate commits and
+approve integration. Supply a function that tests the exact candidates and
+returns true on success.
+
+```julia
+using Ramure
+members = feature_members("navigation")
+integrate!("navigation", members; validate=qualify_candidates)
+```
+
+The callback receives one dictionary per member with keys including
+`root`, `base`, `tip` and `candidate`. Run candidate tests in isolation.
+The integration branch must be free in every worktree. Only the local
+integration refs move. Each update checks both expected heads under Git
+locks. Other programs do not honor Ramure's cooperative locks.
+
+Git has no transaction spanning repositories. If interrupted, inspect
+`operation_status(first(members).first)` and use `ramure resume navigation`
+with the same workspace. Ramure recognizes a candidate already applied even
+if the process stopped before recording it. A changed head or dirty worktree
+blocks replay. The first member's common Git directory holds the journal.
+After a hard crash inspect any remaining ramure.lock and its owner before
+manual recovery. No rollback or force update is attempted.

@@ -86,3 +86,64 @@ end
         end
     end
 end
+
+@testset "coordinated work and recovery" begin
+    mktempdir() do root
+        paths = [repo(root, name) for name in ("X", "Y", "Z")]
+        x, y, z = paths
+        for p in paths
+            remote = p * ".git"
+            run(`git clone -q --bare $p $remote`)
+            run(`git -C $p remote set-url origin $remote`)
+        end
+        write(joinpath(root, "Project.toml"), """
+        [ramure.repositories.X]
+        path = "X"
+        origin = $(repr(x * ".git"))
+        [ramure.repositories.Y]
+        path = "Y"
+        origin = $(repr(y * ".git"))
+        [ramure.features.nav]
+        members = ["Y", "X"]
+        [ramure.features.nav.depends_on]
+        Y = ["X"]
+        """)
+        group = feature_members("nav", root)
+        @test first.(group) == realpath.([x, y])
+        @test_throws ArgumentError feature_members("other", root)
+        @test_throws ArgumentError Ramure.toposort(["A"], Dict("A"=>["A"]))
+        write(joinpath(y, "untracked"), "important")
+        @test_throws ArgumentError checkout!("nav", group)
+        @test inspect_repo(x).branch == "dev"
+        rm(joinpath(y, "untracked"))
+        @test checkout!("nav", group)["complete"]
+        @test inspect_repo(z).branch == "dev"
+        @test checkout!("nav", group)["complete"]
+        @test inspect_repo(y).branch == "feature/nav"
+        @test resume!("nav", group)["complete"]
+        for p in [x, y]
+            write(joinpath(p, "play.jl"), "42")
+            run(`git -C $p commit -qam change`)
+        end
+        before = Ramure.headref(x, "dev")
+        @test_throws ArgumentError integrate!("nav", group; validate=rows -> false)
+        @test Ramure.headref(x, "dev") == before
+        # Simulate interruption after the first local update and before recording it.
+        rows = Ramure.prepare("nav", group, "integrate")
+        Ramure.candidates!(rows)
+        journal = Dict{String,Any}("name"=>"nav", "mode"=>"integrate", "complete"=>false, "rows"=>rows)
+        Ramure.write_journal(Ramure.journal(x), journal)
+        Ramure.apply_record(rows[1], :current, "integrate")
+        write(joinpath(y, "dirty"), "keep")
+        @test_throws ArgumentError resume!("nav", group)
+        @test Ramure.headref(y, "dev") == rows[2]["base"]
+        rm(joinpath(y, "dirty"))
+        @test resume!("nav", group)["complete"]
+        @test operation_status(x)["complete"]
+        for (i,p) in enumerate([x,y])
+            @test Ramure.headref(p,"dev") == rows[i]["candidate"]
+            @test Ramure.headref(p,"main") == rows[i]["base"]
+            @test inspect_repo(p).branch == "feature/nav"
+        end
+    end
+end
