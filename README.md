@@ -162,3 +162,29 @@ if the process stopped before recording it. A changed head or dirty worktree
 blocks replay. The first member's common Git directory holds the journal.
 After a hard crash inspect any remaining ramure.lock and its owner before
 manual recovery. No rollback or force update is attempted.
+
+## Script environments
+
+Use the main project's UUID and compatibility entries. A target can activate
+additional names already in `[extras]` or `[weakdeps]`. For example, this
+repository runs its suite with `ramure run test`.
+
+```toml
+[ramure.targets.test]
+script = "test/runtests.jl"
+extras = ["Test"]
+```
+
+The runner reads the applicable versioned or workspace manifest, normalizes
+local paths and rejects resolution changes to shared dependencies. Instantiate
+a workspace first. For a standalone package without a manifest, Ramure resolves
+a temporary baseline. The generated environment is removed when execution
+ends. It lives under `.ramure/env` if ignored by Git, otherwise under the system
+temporary directory. Installed packages and compilation caches follow Julia's
+depot settings. Only run trusted projects. A script can activate a different
+environment or start its own child processes.
+
+Use `RAMURE_JULIA` to select an installed Julia executable of the same minor
+version. To inspect the environment without starting the target script, use
+`with_target("test") do dir, path` with a callback that consumes the paths
+before returning.

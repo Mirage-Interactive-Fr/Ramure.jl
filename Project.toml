@@ -30,3 +30,4 @@ publication_line = "main"
 
 [ramure.targets.test]
 script = "test/runtests.jl"
+extras = ["Test"]

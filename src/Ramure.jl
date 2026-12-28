@@ -7,8 +7,10 @@ using TOML
 using FileWatching.Pidfile: mkpidlock
 export read_project, inspect_repo, plan_checkout, plan_release, next_version
 export feature_members, checkout!, integrate!, resume!, operation_status
+export with_target, run_target, target_extras
 
 include("project.jl")
+include("targets.jl")
 include("git.jl")
 include("workspace.jl")
 include("operations.jl")

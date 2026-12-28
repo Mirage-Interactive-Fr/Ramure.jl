@@ -65,7 +65,8 @@ function read_project(dir::AbstractString=pwd())
     for name in keys(rows)
         isempty(strip(name)) && invalid("Empty target name")
         row = table(rows, name)
-        checkkeys(row, ("script",), "target $name")
+        checkkeys(row, ("script", "extras"), "target $name")
+        target_extras(data, row)
         targets[name] = local_script(root, field(row, "script", ""))
     end
     v = haskey(data, "version") ? version_number(data["version"]) : nothing
