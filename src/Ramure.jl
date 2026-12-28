@@ -4,12 +4,15 @@ Read-only inspection and release planning for Julia projects backed by Git.
 module Ramure
 
 using TOML
+using SHA: sha256
 using FileWatching.Pidfile: mkpidlock
 export read_project, inspect_repo, plan_checkout, plan_release, next_version
 export feature_members, checkout!, integrate!, resume!, operation_status
+export open_session!, session_sources
 export with_target, run_target, target_extras
 
 include("project.jl")
+include("sessions.jl")
 include("targets.jl")
 include("git.jl")
 include("workspace.jl")

@@ -48,7 +48,7 @@ function check_shared(primary, derived)
     end
 end
 
-function target_project(root, data, extras)
+function target_project(root, data, extras, selected)
     deps = copy(table(data, "deps"))
     for name in extras
         for key in ("extras", "weakdeps")
@@ -60,9 +60,12 @@ function target_project(root, data, extras)
     for (name, source) in table(data, "sources")
         haskey(deps, name) && (sources[name] = absolute_source!(copy(source), root))
     end
-    if haskey(data, "name") && haskey(data, "uuid") && isfile(Base.project_file_path(joinpath(root, "Project.toml"), data["name"]))
+    if haskey(data, "name") && haskey(data, "uuid") && isfile(joinpath(root, get(data, "entryfile", joinpath("src", data["name"] * ".jl"))))
         deps[data["name"]] = data["uuid"]
         sources[data["name"]] = Dict("path"=>root)
+    end
+    for (name, id) in deps
+        haskey(selected, id) && (sources[name] = Dict("path"=>selected[id]))
     end
     compat = filter(pair -> first(pair) == "julia" || haskey(deps, first(pair)), table(data, "compat"))
     return Dict{String,Any}("deps"=>deps, "compat"=>compat, "sources"=>sources)
@@ -117,7 +120,8 @@ Resolve a disposable execution environment for a trusted target. Call
 `f(directory, script)` only if all shared manifest identities match. The
 environment exists exclusively during the callback.
 """
-function with_target(f, name; root=pwd())
+function with_target(f, name; root=pwd(), session=nothing)
+    selected = isnothing(session) ? Dict{String,String}() : session_sources(session)
     p = read_project(root)
     haskey(p.targets, name) || invalid("Unknown target: $name")
     project = joinpath(p.root, "Project.toml")
@@ -129,18 +133,32 @@ function with_target(f, name; root=pwd())
         invalid("Instantiate the Julia workspace before preparing targets")
     end
     return mktempdir(scratch_parent(p.root)) do scratch
-        primary = isnothing(file) ? materialize(joinpath(scratch, "base"), target_project(p.root, data, String[]), nothing) :
+        primary = isnothing(file) ? materialize(joinpath(scratch, "base"), target_project(p.root, data, String[], selected), nothing) :
                   manifest_data(file)
+        for rows in values(table(primary, "deps")), dep in rows
+            id = dep["uuid"]
+            haskey(selected, id) || continue
+            for key in ("git-tree-sha1", "repo-url", "repo-rev", "repo-subdir", "pinned")
+                delete!(dep, key)
+            end
+            dep["path"] = selected[id]
+            metadata = TOML.parsefile(joinpath(selected[id], "Project.toml"))
+            haskey(metadata, "version") && (dep["version"] = metadata["version"])
+        end
         env = joinpath(scratch, "target")
-        resolved = materialize(env, target_project(p.root, data, extra), primary)
+        resolved = materialize(env, target_project(p.root, data, extra, selected), primary)
         check_shared(primary, resolved)
+        for (id, identity) in identities(resolved)
+            haskey(selected, id) || continue
+            identity[3] == selected[id] || invalid("Incorrect session source for $(identity[1])")
+        end
         f(env, p.targets[name])
     end
 end
 
 """Run a named script in a new Julia process rooted at the owning project."""
-function run_target(name; root=pwd(), args=String[])
-    with_target(name; root) do env, file
+function run_target(name; root=pwd(), args=String[], session=nothing)
+    with_target(name; root, session) do env, file
         command = julia_command(env, [file, args...])
         run(Cmd(command; dir=realpath(root)))
     end

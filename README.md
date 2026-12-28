@@ -188,3 +188,23 @@ Use `RAMURE_JULIA` to select an installed Julia executable of the same minor
 version. To inspect the environment without starting the target script, use
 `with_target("test") do dir, path` with a callback that consumes the paths
 before returning.
+
+## Isolated sessions
+
+Use `ramure checkout navigation --isolated` to leave the usual directories in
+place. The session returns worktree paths under `~/.julia/dev/.ramure/`.
+A second call checks ownership before reuse. An unrelated directory, a branch
+occupied elsewhere, an incomplete Git operation or dirty files block the
+checkout. Worktrees are never discarded automatically.
+
+```julia
+using Ramure
+session = open_session!("navigation")
+sources = session_sources(session)  # package UUID => canonical worktree path
+run_target("play"; root=last(session.members).first, session)
+```
+
+The example assumes the last member declares the play target. Pkg resolves
+the selected member paths, including packages from nested Julia workspaces.
+A shared dependency resolving to a different source or version prevents
+launch. Use a new Julia process when switching sessions.
