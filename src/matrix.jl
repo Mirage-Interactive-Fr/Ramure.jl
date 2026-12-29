@@ -124,9 +124,9 @@ function internal_source(docs, directory, data, dep, source)
         end
     end
     target = join(parts,"/")
-    !isempty(target) && target != directory && haskey(docs,target) || return false
+    target != directory && haskey(docs,target) || return false
     member = docs[target]
-    id = get(table(data,"deps"),dep,nothing)
+    id = get(table(data,"deps"),dep,get(table(data,"weakdeps"),dep,nothing))
     return id isa String && get(member,"name",nothing)==dep && get(member,"uuid",nothing)==id
 end
 
@@ -237,7 +237,9 @@ function check_release_edges!(row,rows,data,edges,metadata,docs)
             continue
         end
         id == get(metadata[dep.name],"uuid",nothing) || invalid("UUID mismatch: $(dep.name)")
-        haskey(deps,dep.name) && push!(edges[row.name],dep.name)
+        # A nested environment can consume the root package of its own release.
+        external = dep.name != row.name || data === docs[""]
+        external && haskey(deps,dep.name) && push!(edges[row.name],dep.name)
         spec = get(compat,dep.name,nothing)
         if isnothing(spec) || !(dep.proposed in Pkg.Types.semver_spec(spec))
             push!(row.blockers,"Check compat for $(dep.name) $(dep.proposed)")
