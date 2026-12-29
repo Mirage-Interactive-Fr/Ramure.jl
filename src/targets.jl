@@ -81,8 +81,44 @@ function julia_command(dir, args)
     return addenv(cmd, "JULIA_LOAD_PATH" => (Sys.iswindows() ? "@;@stdlib" : "@:@stdlib"))
 end
 
-function materialize(dir, project, seed)
+# Declare the transitive session closure in a sibling environment of the
+# disposable workspace. Julia can then resolve unregistered paths without
+# exposing those packages as direct imports of the target.
+function session_closure!(dir, project, selected)
+    isempty(selected) && return
+    direct = table(project, "deps")
+    queue = collect(pairs(direct))
+    seen = Set{String}()
+    nested = Dict{String,String}()
+    sources = Dict{String,Any}()
+    while !isempty(queue)
+        name, id = pop!(queue)
+        haskey(selected, id) || continue
+        path = selected[id]
+        metadata = TOML.parsefile(joinpath(path, "Project.toml"))
+        get(metadata, "name", nothing) == name && get(metadata, "uuid", nothing) == id ||
+            invalid("Session identity mismatch for $name")
+        id in seen && continue
+        push!(seen, id)
+        if get(direct, name, nothing) != id
+            !haskey(direct, name) && get(nested, name, id) == id ||
+                invalid("Conflicting session UUIDs for $name")
+            nested[name] = id
+            sources[name] = Dict("path"=>path)
+        end
+        append!(queue, pairs(table(metadata, "deps")))
+    end
+    isempty(nested) && return
+    member = mkdir(joinpath(dir, "session"))
+    open(joinpath(member, "Project.toml"), "w") do io
+        TOML.print(io, Dict("deps"=>nested, "sources"=>sources); sorted=true)
+    end
+    project["workspace"] = Dict("projects"=>["session"])
+end
+
+function materialize(dir, project, seed, selected=Dict())
     mkdir(dir)
+    session_closure!(dir, project, selected)
     open(joinpath(dir, "Project.toml"), "w") do io
         TOML.print(io, project; sorted=true)
     end
@@ -151,7 +187,7 @@ function prepare_target!(scratch::AbstractString, name; root=pwd(), session=noth
     if isnothing(file) && (haskey(data, "workspace") || !isnothing(Base.base_project(project)))
         invalid("Instantiate the Julia workspace before preparing targets")
     end
-    primary = isnothing(file) ? materialize(joinpath(scratch, "base"), target_project(p.root, data, String[], selected), nothing) :
+    primary = isnothing(file) ? materialize(joinpath(scratch, "base"), target_project(p.root, data, String[], selected), nothing, selected) :
               manifest_data(file)
     for rows in values(table(primary, "deps")), dep in rows
         id = dep["uuid"]
@@ -164,7 +200,7 @@ function prepare_target!(scratch::AbstractString, name; root=pwd(), session=noth
         haskey(metadata, "version") && (dep["version"] = metadata["version"])
     end
     env = joinpath(scratch, "target")
-    resolved = materialize(env, target_project(p.root, data, extra, selected), primary)
+    resolved = materialize(env, target_project(p.root, data, extra, selected), primary, selected)
     check_shared(primary, resolved)
     for (id, identity) in identities(resolved)
         haskey(selected, id) || continue

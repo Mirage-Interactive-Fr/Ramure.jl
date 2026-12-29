@@ -237,6 +237,24 @@ A second call checks ownership before reuse. An unrelated directory, a branch
 occupied elsewhere, an incomplete Git operation or dirty files block the
 checkout. Worktrees are never discarded automatically.
 
+From a member's usual project directory, set `RAMURE_WORKSPACE` to the
+coordinator directory if it is separate. Preview the worktree destinations,
+then inspect the UUID-to-path mapping and run the isolated script.
+
+```sh
+ramure checkout navigation --isolated --dry-run
+ramure checkout navigation --isolated
+ramure status julia --session navigation
+ramure run --session navigation play
+```
+
+The last two commands reopen an existing session without fetching or
+switching. They accept local edits and fail if a member is absent, belongs
+to another repository, or is on the wrong branch. The status mapping
+describes the session sources. Target resolution additionally checks the
+generated manifest. Set `RAMURE_SESSION_PARENT` consistently to use a
+different existing parent directory.
+
 ```julia
 using Ramure
 session = open_session!("navigation")

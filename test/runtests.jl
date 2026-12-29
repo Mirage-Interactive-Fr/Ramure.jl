@@ -220,6 +220,15 @@ end
         run(`git -C $root remote set-url origin $origin`)
         original = inspect_repo(root)
         group = [root => origin]
+        withenv("RAMURE_SESSION_PARENT"=>parent,"RAMURE_WORKSPACE"=>root) do
+            cd(root) do
+                @test_throws ArgumentError session_context("example")
+                preview = IOBuffer()
+                @test Ramure.cli(["checkout","example","--isolated","--dry-run"],preview) == 0
+                @test occursin("session-",String(take!(preview)))
+                @test !ispath(joinpath(parent,".ramure"))
+            end
+        end
         session = open_session!("example", group; parent)
         @test inspect_repo(root) == original
         dest = only(session.members).first
@@ -238,6 +247,41 @@ end
         @test isnothing(run_target("test"; root=projectroot, session))
         @test inspect_repo(root) == original
         @test inspect_repo(dest).dirty
+        write(joinpath(dest,"play.jl"), """
+        using Library
+        @assert realpath(pwd()) == realpath(@__DIR__)
+        @assert realpath(pkgdir(Library)) == realpath(@__DIR__)
+        @assert Library.answer() == 42
+        @assert ARGS == ["--session","payload"]
+        """)
+        withenv("RAMURE_SESSION_PARENT"=>parent, "RAMURE_WORKSPACE"=>root) do
+            cd(root) do
+                @test session_context("example").root == realpath(dest)
+                io = IOBuffer()
+                @test Ramure.cli(["status","julia","--session","example"],io) == 0
+                @test occursin(uuid * " " * realpath(dest),String(take!(io)))
+                @test Ramure.cli(["run","--session","example","play","--session","payload"],io) == 0
+                @test inspect_repo(root) == original
+                @test_throws ArgumentError session_context("example";root=joinpath(root,"src"))
+                # A nested package is only a dependency of Library, never of the consumer.
+                inner = mkdir(joinpath(dest, "Inner"))
+                innerid = "f31f82c2-5609-4ebe-9bc5-10c8a55673dd"
+                write(joinpath(inner,"Project.toml"), "name='Inner'\nuuid='$innerid'\nversion='1.0.0'\n")
+                write(joinpath(mkdir(joinpath(inner,"src")),"Inner.jl"), "module Inner\nanswer() = 73\nend")
+                open(joinpath(dest,"Project.toml"),"a") do io
+                    write(io,"\n[deps]\nInner='$innerid'\n[workspace]\nprojects=['Inner']\n")
+                end
+                write(joinpath(dest,"src","Library.jl"),"module Library\nimport Inner\nanswer() = Inner.answer()\nend")
+                write(joinpath(projectroot,"test.jl"), "using Library; @assert Library.answer() == 73")
+                with_target("test";root=projectroot,session) do env,script
+                    @test !haskey(Ramure.TOML.parsefile(joinpath(env,"Project.toml"))["deps"],"Inner")
+                    @test Ramure.identities(Ramure.manifest_data(joinpath(env,"Manifest.toml")))[innerid][3] == realpath(inner)
+                    run(Ramure.julia_command(env,[script]))
+                end
+                run(`git -C $dest switch -q --detach`)
+                @test_throws ArgumentError session_context("example")
+            end
+        end
     end
 end
 
