@@ -3,13 +3,14 @@ ramure status [julia]
 ramure run TARGET [ARGS ...]
 ramure checkout NAME [--dry-run | --isolated]
 ramure resume NAME
+ramure resume publication NAME --expect PIN
 ramure check [--ci]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
 ramure plan publish FEATURE
 ramure release set FEATURE PACKAGE CHANGE
 ramure release check FEATURE
 ramure integrate NAME --test
-ramure publish NAME --test
+ramure publish NAME --test [--product-tags] [--expect PIN]
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
 
 CHANGE is fix, feature, breaking, patch, minor, major or X.Y.Z.
@@ -72,6 +73,9 @@ function cli(args, io)
             checkout!(args[2], members)
             println(io, "Selected feature/", args[2])
         end
+    elseif length(args) == 5 && args[1:2] == ["resume","publication"] && args[4] == "--expect"
+        resume_publication!(args[3];expected=args[5])
+        println(io, "Completed local publication for ",args[3])
     elseif length(args) == 2 && args[1] == "resume"
         resume!(args[2])
         println(io, "Completed ", args[2])
@@ -80,8 +84,19 @@ function cli(args, io)
         for r in plan_checkout(args[3], arguments(args, 4))
             println(io, r.action, " ", r.branch, " ", r.root, " base=", r.base, " tip=", r.tip)
         end
-    elseif length(args) == 3 && args[3] == "--test" && first(args) in ("integrate","publish")
-        first(args) == "integrate" ? integrate!(args[2]; validate=test_candidates) : publish!(args[2]; validate=test_candidates)
+    elseif length(args) >= 3 && args[3] == "--test" && first(args) == "publish"
+        flags = args[4:end]
+        product = !isempty(flags) && first(flags) == "--product-tags"
+        product && popfirst!(flags)
+        isempty(flags) || (length(flags)==2 && first(flags)=="--expect") || invalid(USAGE)
+        mode = product ? :product : :registry
+        expected = isempty(flags) ? release_pin(args[2],release_matrix(args[2]);tag_mode=mode) : last(flags)
+        println(io, "Publication pin ", expected)
+        flush(io)
+        publish!(args[2]; validate=test_candidates, tag_mode=mode, expected)
+        println(io, "Completed local publication for ", args[2])
+    elseif length(args) == 3 && args[3] == "--test" && first(args) == "integrate"
+        integrate!(args[2]; validate=test_candidates)
         println(io, "Completed local ", first(args), " for ", args[2])
     elseif length(args) == 5 && args[1:2] == ["release", "set"]
         set_release!(get(ENV, "RAMURE_WORKSPACE", pwd()), args[3], args[4], args[5])
@@ -94,6 +109,8 @@ function cli(args, io)
             end
         end
         first(args) == "release" && release_check(rows)
+        println(io, "registry pin ", release_pin(args[3],rows))
+        println(io, "product pin ", release_pin(args[3],rows; tag_mode=:product))
     elseif length(args) >= 2 && args[1:2] == ["plan", "publish"]
         pairs = Pair{String,Union{String,Symbol}}[]
         for (dir, change) in arguments(args, 3)

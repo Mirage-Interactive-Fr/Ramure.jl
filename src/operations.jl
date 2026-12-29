@@ -36,7 +36,7 @@ end
 
 # Recheck an explicit origin. Do not fetch, change credentials or follow a local
 # branch's upstream setting. Refuse remote-only work until it is adopted.
-function verify_origin(root, origin, dev, base, branch, tip)
+function verify_origin(root, origin, dev, base, branch, tip; require_branch=false)
     git(root, "remote", "get-url", "origin") == origin || invalid("Origin changed at $root")
     remote = Dict{String,String}()
     for line in split(git(root, "ls-remote", "--refs", "origin", "refs/heads/$dev", "refs/heads/$branch"), '\n'; keepempty=false)
@@ -45,6 +45,7 @@ function verify_origin(root, origin, dev, base, branch, tip)
     end
     get(remote, "refs/heads/$dev", "") == base || invalid("Remote base changed at $root")
     ref = "refs/heads/$branch"
+    require_branch && !haskey(remote, ref) && invalid("Missing remote branch $branch at $root")
     if haskey(remote, ref)
         remote[ref] == tip || invalid("Remote feature changed at $root")
         git(root, "rev-parse", "--verify", "refs/remotes/origin/$branch") == tip ||
@@ -217,7 +218,7 @@ function test_candidates(rows)
         end
         for path in paths
             cmd = julia_command(path, ["-e", "using Pkg; Pkg.test()"])
-            run(Cmd(cmd; dir=path))
+            run(Cmd(addenv(cmd,"RAMURE_WORKSPACE"=>nothing); dir=path))
         end
         return true
     end
