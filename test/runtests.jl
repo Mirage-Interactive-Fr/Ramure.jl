@@ -509,7 +509,7 @@ end
         @test remote_head(libs,"main") != done
         # Simulate interruption after the first repository.
         firstrow = first(preview.rows)
-        @test firstrow.path == libs
+        @test firstrow.path == realpath(libs)
         specs = [done * ":" * first(u) for u in firstrow.updates]
         run(`git -C $libs push -q --atomic origin $specs`)
         partial = push_review("nav",:publish;root)
