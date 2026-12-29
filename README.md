@@ -376,6 +376,22 @@ ramure plan push publish navigation
 ramure push publish navigation --expect PUBLICATION_PUSH_PIN
 ```
 
+For an existing local Git merge made outside Ramure, check out the clean
+integration branch in each participating repository. Its parents must be
+the current remote integration commit and the named feature tip, in that
+order. The feature must descend from the remote base and the merge must
+have exactly the feature tree. Review and test that group before sending it.
+
+```sh
+ramure plan adopt navigation
+ramure adopt navigation --test --expect ADOPTION_PIN
+ramure plan push integrate navigation
+ramure push integrate navigation --expect PUSH_PIN
+```
+
+Adoption records the existing commits in the local operation journal.
+It does not move branches, create another merge or send anything.
+
 Integration sends the integration branch alone. Publication sends both release
 branches and any tags created by that operation. Git must support atomic pushes
 per repository. There is no transaction across repositories. After a network
