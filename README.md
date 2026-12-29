@@ -6,7 +6,7 @@ Plan work across Julia packages in separate Git repositories. Ramure checks
 each repository's own integration branch and proposes a version for each
 deliverable. A game can ship a major release while a library ships a patch.
 
-**Development branch**. Version 0.1 ships read-only planning. The 0.2 branch
+Version 0.1 ships read-only planning. Version 0.2
 adds explicit local checkout, integration and recovery. No command pushes,
 stashes or fetches. Previews use local tracking refs. A successful plan
 describes a point in time and must be revalidated before writing.
@@ -130,7 +130,7 @@ register it. TagBot tags the registered commit. CI runs the project's own
 
 Distributed under the [European Union Public Licence 1.2](LICENSE).
 
-## Coordinated work on the development branch
+## Coordinated work
 
 Declare a feature once in a trusted workspace Project.toml. The workspace may
 sit outside all source checkouts. Refer to it with `RAMURE_WORKSPACE` when
@@ -285,7 +285,7 @@ integrating any feature.
 
 ## Release matrix
 
-The development branch also accepts workspace-based release plans. Choices
+Ramure accepts workspace-based release plans. Choices
 use package names. They are stored locally under Git metadata and can be
 overridden for a preview with `release_matrix("navigation"; choices=...)`.
 
