@@ -15,6 +15,8 @@ ramure checkout NAME [--isolated] [--dry-run]
 ramure resume NAME
 ramure resume publication NAME --expect PIN
 ramure check [--ci]
+ramure plan test FEATURE [INSTANCE ...] [--committed]
+ramure test FEATURE [INSTANCE ...] [--committed] [--jobs N]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
 ramure plan push integrate|publish NAME [--isolated]
 ramure push integrate|publish NAME [--isolated] --expect PIN
@@ -43,6 +45,8 @@ function cli(args, io)
         println(io, USAGE)
     elseif args == ["--version"]
         println(io, "ramure ", CLI_VERSION)
+    elseif first(args) == "test" || (length(args) >= 2 && args[1:2] == ["plan","test"])
+        return battery_cli(args, io)
     elseif length(args) >= 3 && args[1:2] == ["new", "script"]
         println(io, create_target!(args[3]; extras=args[4:end]))
     elseif length(args) >= 2 && first(args) == "run"

@@ -469,3 +469,22 @@ alongside `ProjectFile(version=v"0.1.0")` and `Git(branch="main")`.
 Choose a stable project version and match the plugin's `publication` to Git's
 branch. With Git disabled, only project metadata is generated. A separate
 test project keeps its native Pkg.test workflow.
+
+## Test a declared feature
+
+Review the package names and exact Git revisions before running trusted code.
+
+```sh
+ramure plan test qualification default bounds
+ramure test qualification default bounds --jobs 2
+```
+
+Each instance runs `Pkg.test` on an archive of the member commit with a private
+writable depot. The default instance uses Julia's automatic bounds checks.
+The bounds instance forces checks on. Results follow dependency order even when
+jobs finish out of order. An absent test suite is shown as `no_suite`.
+An empty run, a failed test or a dirty member gives a nonzero exit status.
+Add `--committed` to both commands to explicitly exclude local edits.
+This runs trusted code with the caller's permissions. It does not sandbox tests.
+Dependencies resolve from the individual package environments. Local paths
+outside a snapshot require a separate workspace resolution.
