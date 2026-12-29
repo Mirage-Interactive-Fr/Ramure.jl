@@ -53,7 +53,7 @@ reviewed_bases dictionary maps each reviewed origin URL to a pair of full
 remote and local integration commit IDs. Only local descendants are accepted.
 The ordinary checkout, integration and publication policies remain unchanged.
 """
-function open_session!(name, members=feature_members(name); parent=joinpath(homedir(), ".julia", "dev"),
+function open_session!(name, members=feature_members(name); parent=session_parent(),
                        reviewed_bases=Dict(), dry_run=false)
     group = collect(members)
     pins = Dict{String,Pair{String,String}}(reviewed_bases)
@@ -128,4 +128,44 @@ function session_sources(session::Session)
         register(dir, realpath(dir))
     end
     return sources
+end
+
+session_parent() = get(ENV, "RAMURE_SESSION_PARENT", joinpath(homedir(), ".julia", "dev"))
+
+"""
+    session_context(name; root=pwd(), workspace=..., parent=...)
+
+Find an existing feature session from a member's usual project directory.
+Return the corresponding project root and session without switching branches,
+writing files or contacting a remote. Dirty worktrees are allowed for running
+local edits. All members must still belong to the declared repositories.
+"""
+function session_context(name::AbstractString; root=pwd(), workspace=nothing, parent=session_parent())
+    isempty(name) && invalid("Missing feature name")
+    startswith(name,"feature/") && invalid("Pass the feature name without feature/")
+    current = inspect_repo(root).root
+    check_branch(current,"feature/$name")
+    config = isnothing(workspace) ? get(ENV, "RAMURE_WORKSPACE", current) : workspace
+    group = feature_members(name, config)
+    session = session_for(name, group, parent)
+    verify_directory(session.directory)
+    selected = nothing
+    seen = Set{String}()
+    for ((original,origin),(dest,_)) in zip(group, session.members)
+        common = common_dir(original)
+        common in seen && invalid("Duplicate repository: $original")
+        push!(seen, common)
+        existing_session_member(dest,original,name) || invalid("Missing session member: $dest")
+        git(dest, "remote", "get-url", "origin") == origin || invalid("Origin changed at $dest")
+        current in (realpath(original),realpath(dest)) || continue
+        relative = relpath(realpath(root),current)
+        candidate = relative == "." ? dest : normpath(joinpath(dest,relative))
+        isdir(candidate) && realpath(candidate) == candidate ||
+            invalid("Session directory is missing or linked: $candidate")
+        file = joinpath(candidate,"Project.toml")
+        isfile(file) && !islink(file) || invalid("Missing regular session project at $candidate")
+        selected = candidate
+    end
+    isnothing(selected) && invalid("Current project is not a member of this feature")
+    return (;root=selected, session)
 end

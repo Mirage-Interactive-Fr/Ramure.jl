@@ -1,8 +1,9 @@
 const USAGE = """
 ramure status [julia]
 ramure new script NAME [EXTRA ...]
-ramure run TARGET [ARGS ...]
-ramure checkout NAME [--dry-run | --isolated]
+ramure run [--session NAME] TARGET [ARGS ...]
+ramure status julia --session NAME
+ramure checkout NAME [--isolated] [--dry-run]
 ramure resume NAME
 ramure resume publication NAME --expect PIN
 ramure check [--ci]
@@ -31,7 +32,19 @@ function cli(args, io)
     elseif length(args) >= 3 && args[1:2] == ["new", "script"]
         println(io, create_target!(args[3]; extras=args[4:end]))
     elseif length(args) >= 2 && first(args) == "run"
-        run_target(args[2]; args=args[3:end])
+        if args[2] == "--session"
+            length(args) >= 4 || invalid(USAGE)
+            context = session_context(args[3])
+            run_target(args[4]; context..., args=args[5:end])
+        else
+            run_target(args[2]; args=args[3:end])
+        end
+    elseif length(args) == 4 && args[1:3] == ["status","julia","--session"]
+        context = session_context(args[4])
+        println(io, "Project ", context.root)
+        for (uuid,source) in sort!(collect(session_sources(context.session)); by=first)
+            println(io, uuid, " ", source)
+        end
     elseif args == ["status"]
         r = inspect_repo()
         println(io, isempty(r.branch) ? "(detached)" : r.branch, " ", r.head, r.dirty ? " dirty" : " clean")
@@ -57,6 +70,13 @@ function cli(args, io)
                         " checkout=", something(row.actual, "-"),
                         " state=", row.state)
             end
+        end
+    elseif length(args) == 4 && args[1] == "checkout" && Set(args[3:4]) == Set(["--dry-run","--isolated"])
+        members = feature_members(args[2])
+        rows = open_session!(args[2], members; dry_run=true)
+        session = session_for(args[2], members, session_parent())
+        for (row,(path,_)) in zip(rows,session.members)
+            println(io, row.action, " ", path, " ", row.branch, " ", row.tip)
         end
     elseif length(args) in (2,3) && args[1] == "checkout"
         members = feature_members(args[2])
