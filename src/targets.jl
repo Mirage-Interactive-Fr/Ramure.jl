@@ -272,7 +272,7 @@ function create_target!(name::AbstractString; root=pwd(), extras=String[], expec
     file = joinpath(root, "Project.toml")
     dir = joinpath(root, "scripts")
     relative = "scripts/$name.jl"
-    path = joinpath(root, relative)
+    path = joinpath(dir, "$name.jl")
     mkpidlock(file * ".ramure.lock"; wait=false) do
         isfile(file) && !islink(file) || invalid("Expected a regular Project.toml")
         original = read(file, String)
