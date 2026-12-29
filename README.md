@@ -57,8 +57,11 @@ Registry labels come from the manifest and do not verify registry contents. Inva
 
 When a manifest is present, `ramure check --ci` rejects missing local packages,
 identity or version mismatches, and direct source declarations that would
-redirect local dependencies. Projects without a manifest can still validate
-their settings. The check never runs Pkg or modifies the lock.
+redirect local dependencies. For the project and its local checkouts, it
+checks that required dependencies are locked under the correct name and UUID.
+It also checks versioned entries against declared compatibility, including
+optional dependencies when present. Projects without a manifest can still validate
+their settings. It uses Julia’s compatibility parser without resolving or modifying the lock.
 
 Optional settings live in the project's existing `Project.toml`.
 

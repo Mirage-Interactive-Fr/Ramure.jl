@@ -265,16 +265,45 @@ function julia_status(root=pwd())
     return (; manifest=file, entries)
 end
 
-"""Reject stale path dependencies and conflicting source declarations in CI."""
+# Match by UUID as multiple packages with the same name can coexist in a lock.
+# Optional dependencies constrain an installed package without requiring it.
+function check_locked_dependencies!(problems, project, entries, owner)
+    compat = table(project, "compat")
+    weak = table(project, "weakdeps")
+    for section in ("deps", "weakdeps", "extras")
+        for (name, uuid) in table(project, section)
+            # Julia treats identical declarations in deps and weakdeps as optional.
+            section == "deps" && get(weak, name, nothing) == uuid && continue
+            row = get(entries, uuid, nothing)
+            if isnothing(row)
+                section == "deps" && push!(problems, "$owner: $name ($uuid) missing from manifest")
+            elseif row.name != name
+                push!(problems, "$owner: $name ($uuid) locked under $(row.name)")
+            elseif haskey(compat, name) && !isnothing(row.locked)
+                spec = field(compat, name, "")
+                VersionNumber(row.locked) in Pkg.Types.semver_spec(spec) ||
+                    push!(problems, "$owner: $name $(row.locked) outside compat $spec")
+            end
+        end
+    end
+end
+
+"""Reject stale paths, missing dependencies, incompatible versions and source redirects in CI."""
 function check_julia(root=pwd())
     report = julia_status(root)
     isnothing(report.manifest) && return report
     data = TOML.parsefile(joinpath(root, "Project.toml"))
     sources = table(data, "sources")
     problems = String[]
+    entries = Dict(row.uuid => row for row in report.entries)
+    length(entries) == length(report.entries) || invalid("Duplicate UUID in manifest")
+    check_locked_dependencies!(problems, data, entries, "Project.toml")
     for row in report.entries
         if row.source == :path && row.state != :matched
             push!(problems, "$(row.name) $(row.state) (locked=$(row.locked), checkout=$(row.actual))")
+        elseif row.source == :path && realpath(row.path) != realpath(root)
+            member = TOML.parsefile(joinpath(row.path, "Project.toml"))
+            check_locked_dependencies!(problems, member, entries, row.name)
         end
         haskey(sources, row.name) || continue
         get(table(data, "deps"), row.name, nothing) == row.uuid || continue
