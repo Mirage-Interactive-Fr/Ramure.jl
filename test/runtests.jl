@@ -258,7 +258,14 @@ end
         @test [r.name for r in plan] == ["Lib","Game"]
         @test [r.proposed for r in plan] == [v"0.5.3",v"2"]
         @test release_check(plan)
-        set_release!(root, "nav", "Lib", :major)
+        @test_throws ArgumentError set_release!(root, "nav", "Lib", "0.5.2"; expected=plan)
+        run(`git -C $libs tag v0.5.4`)
+        @test_throws ArgumentError set_release!(root, "nav", "Lib", "0.5.4")
+        @test_throws ArgumentError set_release!(root, "nav", "Lib", :major; expected=plan)
+        run(`git -C $libs tag -d v0.5.4`)
+        set_release!(root, "nav", "Lib", :major; expected=plan)
+        @test_throws ArgumentError set_release!(root, "nav", "Game", :minor; expected=plan)
+        @test [r.action for r in release_matrix("nav"; root)] == ["major","prepared"]
         @test_throws ArgumentError release_check(release_matrix("nav"; root))
         set_release!(root, "nav", "Lib", :patch)
         set_release!(root, "nav", "Game", "2.0.0")
