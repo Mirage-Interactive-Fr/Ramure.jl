@@ -1,5 +1,20 @@
 using Ramure, Test
 
+@testset "Child diagnostics omit process environments and command arguments" begin
+    cmd = `$(Base.julia_cmd()) --startup-file=no -e "exit(7)" -- private-argument`
+    err = try
+        run(addenv(cmd,"RAMURE_PRIVATE_TEST"=>"private-value"))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ProcessFailedException
+    message = Ramure.cli_diagnostic(err)
+    @test occursin("exit 7",message)
+    @test !occursin("private",message)
+    @test !occursin("RAMURE_PRIVATE_TEST",message)
+end
+
 function repo(root, name; app=false)
     dir = mkdir(joinpath(root, name))
     run(`git init -q -b dev $dir`)

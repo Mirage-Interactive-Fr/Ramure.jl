@@ -125,13 +125,22 @@ function cli(args, io)
     return 0
 end
 
+# Base.showerror for a failed Cmd can serialize the entire inherited environment.
+# The child's own stderr already carries its diagnostics.
+function cli_diagnostic(e::ProcessFailedException)
+    codes = [p.termsignal == 0 ? "exit $(p.exitcode)" : "signal $(p.termsignal)" for p in e.procs]
+    return "Child process failed (" * join(codes, ", ") * ")"
+end
+cli_diagnostic(e::Base.IOError) = "I/O operation failed (code $(e.code))"
+cli_diagnostic(e) = sprint(showerror,e)
+
 """Command line entry point. Returns zero on success and one on invalid input."""
 function @main(args::Vector{String})
     try
         return cli(args, Core.stdout)
     catch e
         e isa InterruptException && rethrow()
-        println(stderr, "ramure: ", sprint(showerror, e))
+        println(stderr, "ramure: ", cli_diagnostic(e))
         return 1
     end
 end
