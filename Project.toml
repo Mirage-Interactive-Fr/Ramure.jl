@@ -11,6 +11,7 @@ FileWatching = "7b1f6079-737a-58dc-b8bc-7a2ca5c1b5ee"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
 [compat]
+PkgTemplates = "0.7.63"
 Pkg = "1"
 SHA = "0.7, 1"
 FileWatching = "1"
@@ -35,3 +36,9 @@ publication_line = "main"
 [ramure.targets.test]
 script = "test/runtests.jl"
 extras = ["Test"]
+
+[weakdeps]
+PkgTemplates = "14b8a8f1-9102-5b29-a752-f990bacb7fe1"
+
+[extensions]
+RamurePkgTemplatesExt = "PkgTemplates"
