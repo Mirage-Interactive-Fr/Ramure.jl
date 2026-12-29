@@ -340,6 +340,7 @@ function check_publication(row, origin, candidate)
     check_branch(root, dev)
     base, tip = row["base"], row["tip"]
     current = (headref(root, mainline), headref(root, dev))
+    inspect_repo(root).dirty && invalid("Dirty checkout at $root")
     if !isempty(candidate)
         git(root, "show", "-s", "--format=%P", candidate) == "$base $tip" ||
             invalid("Bad release parents")
@@ -348,16 +349,17 @@ function check_publication(row, origin, candidate)
     end
     if !isempty(candidate) && current == (candidate,candidate)
         git(root,"remote","get-url","origin") == origin || invalid("Origin changed at $root")
-        if row["tag_mode"] == "local"
-            for tag in publication_tags(row)
+        for tag in publication_tags(row)
+            if row["tag_mode"] == "local"
                 git(root,"rev-parse","--verify","refs/tags/" * tag) == candidate ||
                     invalid("Release tag changed at $root")
+            else
+                isempty(git(root,"tag","--list",tag)) || invalid("Unexpected local tag at $root")
             end
         end
         return true
     end
     current == (base,tip) || invalid("Stale release at $root")
-    inspect_repo(root).dirty && invalid("Dirty checkout at $root")
     (occupied(root, mainline) || occupied(root, dev)) && invalid("Release lines occupied at $root")
     verify_origin(root, origin, dev, tip, mainline, base; require_branch=true)
     for tag in publication_tags(row)
@@ -391,6 +393,10 @@ function apply_publication(data, file, members)
         end
         row["state"] = "done"
         write_journal(file, data)
+    end
+    for row in items
+        check_publication(row, origins[row["root"]], row["candidate"]) ||
+            invalid("Release changed before completion at " * row["root"])
     end
     data["complete"] = true
     write_journal(file, data)
