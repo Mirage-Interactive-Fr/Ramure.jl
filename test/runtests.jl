@@ -515,3 +515,30 @@ end
         @test_throws ArgumentError Ramure.version_at(dir, "HEAD"; previous_application=true)
     end
 end
+
+@testset "Workspace environments consume their own root package" begin
+    mktempdir() do root
+        dir = repo(root, "Example"; app=true)
+        git(args...) = run(`git -C $dir $args`)
+        file = joinpath(dir, "Project.toml")
+        id = "69753279-d31a-4694-86b7-738cdc14fe06"
+        write(file, "name='Example'\nuuid='$id'\nversion='1.0.0'\n[etendu]\n")
+        git("commit","-qam","base package")
+        git("update-ref","refs/heads/main","HEAD")
+        write(file, replace(read(file,String),"1.0.0"=>"1.1.0") * "[workspace]\nprojects=['dev']\n")
+        child = joinpath(mkdir(joinpath(dir,"dev")), "Project.toml")
+        function stage(uuid, compat; path="..", section="deps")
+            write(child, "[$section]\nExample='$uuid'\n[compat]\nExample='$compat'\n[sources.Example]\npath='$path'\n")
+            git("add",".")
+            git("commit","-qm","environment")
+            release_matrix("local";root=dir)
+        end
+        @test release_check(stage(id, "1.1"))
+        @test release_check(stage(id, "1.1"; section="weakdeps"))
+        @test_throws ArgumentError release_check(stage(id, "1.1"; path="../.."))
+        @test_throws ArgumentError release_check(stage(id, "2"))
+        @test_throws ArgumentError stage(replace(id, "06"=>"07"), "1")
+        write(file, read(file,String) * "[deps]\nExample='$id'\n[compat]\nExample='1'\n")
+        @test_throws ArgumentError stage(id, "1")
+    end
+end
