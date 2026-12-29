@@ -34,10 +34,13 @@ ramure status julia
 ramure check --ci
 ```
 
-Git status reports the current commit, branch and working tree state.
+`ramure status` reports the current commit, branch and working tree state.
 The Julia diagnostic and CI check validate declared project settings,
 branch names and script paths without executing scripts. They do not resolve
-dependencies or verify runtime imports. Invalid input returns exit code 1.
+dependencies or execute package imports. `ramure status julia` also lists the
+manifest selected by Julia, each locked source and version, and the version
+declared by local checkouts. A mismatch or missing path requires review.
+Registry labels come from the manifest and do not verify registry contents. Invalid input returns exit code 1.
 
 Optional settings live in the project's existing `Project.toml`.
 
@@ -47,11 +50,14 @@ schema = 1
 kind = "package"
 integration_line = "dev"
 publication_line = "main"
+maintenance_suffix = "dev"
+work_prefixes = ["feature/", "fix/", "bugfix/", "hotfix/", "work/"]
 
 [ramure.targets.play]
 script = "scripts/play.jl"
 ```
 
+The suffix and prefixes describe branch roles for clients. Coordinated work always uses `feature/`.
 Paths must resolve to files inside the project. Without an explicit kind,
 the default is `package`, or `application` when an `[etendu]` table exists.
 

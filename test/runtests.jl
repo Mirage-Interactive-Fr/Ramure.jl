@@ -272,3 +272,47 @@ end
         @test resume_publication!("nav";root)["complete"]
     end
 end
+
+@testset "branch roles and Julia source provenance" begin
+    mktempdir() do root
+        dir = repo(root, "Consumer")
+        project = joinpath(dir, "Project.toml")
+        original = read(project, String)
+        write(project, replace(original, "[ramure.targets.play]" => "[ramure]\nmaintenance_suffix=\"maint\"\nwork_prefixes=[\"feature/\",\"fix/\"]\n[ramure.targets.play]"))
+        @test read_project(dir).maintenance_suffix == "maint"
+        @test read_project(dir).work_prefixes == ["feature/", "fix/"]
+        write(project, replace(read(project,String), "feature/" => "../"))
+        @test_throws ArgumentError read_project(dir)
+        write(project, original)
+        @test isempty(julia_status(dir).entries)
+        id = "3aaf2213-56a2-497e-b514-550494bce6d0"
+        write(joinpath(dir,"Manifest.toml"), """
+        manifest_format = "2.0"
+        [[deps.Local]]
+        path = "../Local"
+        uuid = "$id"
+        version = "1.0.0"
+        [[deps.Remote]]
+        uuid = "7f06430b-272d-4c8f-aad7-f05d826c8f77"
+        repo-url = "https://example.invalid/redacted"
+        """)
+        status() = first(julia_status(dir).entries)
+        @test status().state == :missing
+        path = joinpath(mkdir(joinpath(root, "Local")), "Project.toml")
+        write(path,"name = \"Local\"\nuuid = \"$id\"\nversion = \"1.1.0\"\n")
+        @test status().state == :version_mismatch
+        @test status().locked == "1.0.0"
+        @test status().actual == "1.1.0"
+        write(path, replace(read(path,String), "1.1.0"=>"1.0.0"))
+        @test status().state == :matched
+        write(path, replace(read(path,String), "Local"=>"Other"))
+        @test status().state == :identity_mismatch
+        cd(dir) do
+            output = IOBuffer()
+            @test Ramure.cli(["status","julia"],output) == 0
+            text = String(take!(output))
+            @test occursin("identity_mismatch", text)
+            @test !occursin("redacted", text)
+        end
+    end
+end

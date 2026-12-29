@@ -164,3 +164,50 @@ function run_target(name; root=pwd(), args=String[], session=nothing)
     end
     return nothing
 end
+
+"""
+    julia_status(root=pwd())
+
+Inspect Julia's selected manifest without resolving or importing dependencies.
+Compare path entries against their local project metadata. Registry labels and
+tree hashes describe the lock only. Repository URLs are never returned.
+"""
+function julia_status(root=pwd())
+    file = Base.project_file_manifest_path(joinpath(realpath(root), "Project.toml"))
+    entries = NamedTuple[]
+    isnothing(file) && return (; manifest=file, entries)
+    locked_data = TOML.parsefile(file)
+    startswith(get(locked_data, "manifest_format", ""), "2.") ||
+        invalid("Expected a Julia v2 manifest")
+    deps = table(locked_data, "deps")
+    for name in sort!(collect(keys(deps))), row in deps[name]
+        uuid = row["uuid"]
+        locked = get(row, "version", nothing)
+        tree = get(row, "git-tree-sha1", nothing)
+        registry = get(row, "registries", nothing)
+        path = actual = nothing
+        state = :locked
+        source = haskey(row, "repo-url") ? :git :
+            !isnothing(registry) || !isnothing(tree) ? :registry : :bundled
+        if haskey(row, "path")
+            source = :path
+            path = normpath(joinpath(dirname(file), row["path"]))
+            project = joinpath(path, "Project.toml")
+            if !isfile(project)
+                state = :missing
+            else
+                data = TOML.parsefile(project)
+                actual = get(data, "version", nothing)
+                state = if get(data, "name", nothing) != name || get(data, "uuid", nothing) != uuid
+                    :identity_mismatch
+                elseif actual != locked
+                    :version_mismatch
+                else
+                    :matched
+                end
+            end
+        end
+        push!(entries, (; name, uuid, locked, source, tree, registry, path, actual, state))
+    end
+    return (; manifest=file, entries)
+end
