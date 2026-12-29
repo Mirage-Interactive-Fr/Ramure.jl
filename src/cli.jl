@@ -1,3 +1,10 @@
+# Capture the package version while compiling. A standalone bundle does not
+# need the source checkout or the caller's active project to report its version.
+const CLI_VERSION = let project = joinpath(@__DIR__, "..", "Project.toml")
+    Base.include_dependency(project)
+    VersionNumber(TOML.parsefile(project)["version"])
+end
+
 const USAGE = """
 ramure status [julia]
 ramure new script NAME [EXTRA ...]
@@ -28,7 +35,7 @@ function cli(args, io)
     if isempty(args) || args == ["--help"] || args == ["-h"]
         println(io, USAGE)
     elseif args == ["--version"]
-        println(io, "ramure 0.2.0")
+        println(io, "ramure ", CLI_VERSION)
     elseif length(args) >= 3 && args[1:2] == ["new", "script"]
         println(io, create_target!(args[3]; extras=args[4:end]))
     elseif length(args) >= 2 && first(args) == "run"
