@@ -446,3 +446,26 @@ and the tag policy. A completed operation returns `nothing`. Resume reconstructs
 the reviewed versions and dependency order, rejects changed choices or tags,
 then checks the qualified commits and origins before advancing remaining refs.
 Each repository is updated separately, so a partially applied group is possible.
+
+## Generate a Julia package
+
+Load PkgTemplates alongside Ramure in your tooling environment. Neither tool
+becomes a dependency of the package you generate.
+
+```julia
+using PkgTemplates, Ramure
+Ramure.package_template(user="Example", forge=:github)("FirstPackage")
+Ramure.package_template(user="Team", forge=:gitlab, host="git.example.org",
+    ssh=true)("SecondPackage")
+```
+
+The factories start at 0.1.0 and set up local main and dev branches at the
+same generated commit. GitLab uses GitLab CI in place of GitHub workflows.
+The remote URL is configured locally. Create the remote and publish the
+branches separately. A regular PkgTemplates template stays unchanged.
+
+For another forge or an existing template, add `Ramure.template_plugin()`
+alongside `ProjectFile(version=v"0.1.0")` and `Git(branch="main")`.
+Choose a stable project version and match the plugin's `publication` to Git's
+branch. With Git disabled, only project metadata is generated. A separate
+test project keeps its native Pkg.test workflow.

@@ -15,6 +15,18 @@ export member_tags, release_matrix, release_check, release_pin, set_release!, pu
 export open_session!, session_sources, session_context, resolve_session!
 export create_target!, prepare_target!, with_target, run_target, target_extras
 
+function _template_extension()
+    ext = Base.get_extension(@__MODULE__, :RamurePkgTemplatesExt)
+    isnothing(ext) && throw(ArgumentError("Load PkgTemplates with using PkgTemplates before generating a package"))
+    return ext
+end
+
+"""Return an opt-in PkgTemplates plugin. Load PkgTemplates first."""
+template_plugin(; kwargs...) = _template_extension().template_plugin(; kwargs...)
+
+"""Build a PkgTemplates template for GitHub or GitLab with Ramure enabled."""
+package_template(; kwargs...) = _template_extension().package_template(; kwargs...)
+
 include("project.jl")
 include("sessions.jl")
 include("targets.jl")
