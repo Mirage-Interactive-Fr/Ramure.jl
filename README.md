@@ -379,8 +379,12 @@ tag_mode=:local)` creates local tags as part of the per-repository transaction.
 
 For mixed groups, copy the product pin from `ramure release check navigation`
 and run `ramure publish navigation --test --product-tags --expect PIN`.
-This creates local tags only for applications. Without `--product-tags`
-use the registry pin. Ramure checks the reviewed commits, versions, origins,
+This creates local tags only for applications. If your registry expects
+maintainers to tag packages themselves, use the `all-tags` pin with
+`ramure publish navigation --test --all-tags --expect PIN`. This creates
+one version tag per changed repository. Without either flag use the registry
+pin and leave tag creation to the registry workflow. Ramure checks remote
+version tags before publication and again before sending pending updates. Ramure checks the reviewed commits, versions, origins,
 membership and tag policy again after testing and before moving any branch.
 If the process stops after writing the publication journal, use
 `ramure resume publication navigation --expect PIN` with the original pin.

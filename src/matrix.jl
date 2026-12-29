@@ -73,6 +73,17 @@ function check_version_floor(root, previous, proposed, report; applied_tag=nothi
     end
 end
 
+# Local tracking refs may omit tags published by other maintainers.
+function check_remote_version(root, tag)
+    proposed = version_number(tag[2:end])
+    refs = git(root,"ls-remote","--refs","--tags","origin","refs/tags/v*")
+    for line in split(refs,'\n';keepempty=false)
+        ref = last(split(line,'\t'))
+        v = tryparse(VersionNumber,chopprefix(ref,"refs/tags/v"))
+        isnothing(v) || proposed > v || invalid("Version does not exceed remote $ref")
+    end
+end
+
 function version_at(root, oid; previous_application=false)
     # Only an absent file on the previous application commit permits bootstrap.
     # A bad tree, unreadable blob or malformed document must still fail.
@@ -292,7 +303,7 @@ function check_publication(row, origin, candidate)
     inspect_repo(root).dirty && invalid("Dirty checkout at $root")
     (occupied(root, mainline) || occupied(root, dev)) && invalid("Release lines occupied at $root")
     verify_origin(root, origin, dev, tip, mainline, base; require_branch=true)
-    isempty(git(root, "ls-remote", "--tags", "origin", row["tag"])) || invalid("Remote tag exists")
+    check_remote_version(root,row["tag"])
     isempty(git(root, "tag", "--list", row["tag"])) || invalid("Local tag exists")
     git(root, "merge-base", "--is-ancestor", base, tip)
     return false

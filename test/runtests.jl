@@ -442,6 +442,18 @@ end
         @test isempty(Ramure.git(game,"tag"))
         reviewed = release_pin("nav",release_matrix("nav";root);root,tag_mode=mode)
         remote = game * ".git"
+        withenv("RAMURE_WORKSPACE"=>root) do
+            out = IOBuffer()
+            @test Ramure.cli(["release","check","nav"],out) == 0
+            label = mode === :local ? "all-tags" : "product"
+            @test occursin(label*" pin "*reviewed,String(take!(out)))
+            other = mode === :local ? "--product-tags" : "--all-tags"
+            @test_throws ArgumentError Ramure.cli(["publish","nav","--test",other,"--expect",reviewed],out)
+            @test_throws ArgumentError Ramure.cli(["publish","nav","--test","--all-tags","--product-tags"],out)
+        end
+        run(`git -C $remote tag v2.1.0 main`)
+        @test_throws ArgumentError publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows->true)
+        run(`git -C $remote tag -d v2.1.0`)
         run(`git -C $remote branch -m main archived`)
         @test_throws ArgumentError publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows->true)
         run(`git -C $remote branch -m archived main`)
@@ -507,6 +519,10 @@ end
         @test_throws ArgumentError send(preview.pin)
         run(`git -C $game config --unset remote.origin.mirror`)
         @test remote_head(libs,"main") != done
+        run(`git -C $remote tag v2.2.0 main`)
+        @test_throws ArgumentError send(preview.pin)
+        @test remote_head(libs,"main") != done
+        run(`git -C $remote tag -d v2.2.0`)
         # Simulate interruption after the first repository.
         firstrow = first(preview.rows)
         @test firstrow.path == realpath(libs)
