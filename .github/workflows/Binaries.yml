@@ -88,7 +88,10 @@ jobs:
           julia --startup-file=no --project=compiler -e 'using Pkg; Pkg.add(PackageSpec(name="JuliaC", version="0.3.9"))'
           julia --startup-file=no --project=compiler -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe ramure --bundle bundle --trim=no .
           unset JULIA_CPU_TARGET
-          bundle/bin/ramure --version
+          expected=$(julia --startup-file=no -e 'using TOML; print("ramure ", TOML.parsefile("Project.toml")["version"])')
+          actual=$(bundle/bin/ramure --version)
+          printf '%s\n' "$actual"
+          test "$(printf %s "$actual" | tr -d '\r')" = "$expected"
           bundle/bin/ramure check --ci
           bundle/bin/ramure status
           if bundle/bin/ramure --help | grep -q "ramure new script"; then

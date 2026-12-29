@@ -1,5 +1,16 @@
 using Ramure, Test
 
+@testset "CLI reports the package version independently of the current project" begin
+    mktempdir() do dir
+        write(joinpath(dir, "Project.toml"), "version = \"99.1.0\"\n")
+        cd(dir) do
+            output = IOBuffer()
+            @test Ramure.cli(["--version"],output) == 0
+            @test String(take!(output)) == "ramure $(Base.pkgversion(Ramure))\n"
+        end
+    end
+end
+
 @testset "Child diagnostics omit process environments and command arguments" begin
     cmd = `$(Base.julia_cmd()) --startup-file=no -e "exit(7)" -- private-argument`
     err = try
