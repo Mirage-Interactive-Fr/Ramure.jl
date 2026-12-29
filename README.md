@@ -329,6 +329,21 @@ set_release!(root, "navigation", "Game", "2.0.0"; expected=rows)
 The lock serializes edits to the choices for this feature. Git operations
 remain independent. Publication checks the branch tips again.
 
+For an isolated session, first commit the work in every member. Leave each
+integration branch free in all worktrees. Ramure will stop if one is occupied.
+From a member with the same workspace and session parent, run
+
+```sh
+ramure plan integrate navigation --isolated
+ramure integrate navigation --test --isolated --expect PIN
+```
+
+Replace PIN with the review digest printed after the ordered branch pairs.
+It binds the origins, paths, feature tips, integration bases and current checkouts.
+After an interruption, use `ramure resume navigation --isolated --expect PIN`
+with the original digest. Omit `--isolated` throughout for an in-place group.
+A remote, dirty, or occupied branch discrepancy requires inspection before retrying.
+
 `ramure integrate navigation --test` and `ramure publish navigation --test`
 execute project tests in disposable clones of the candidate commits. Use
 only on trusted code. The built-in tests run each package separately. For
