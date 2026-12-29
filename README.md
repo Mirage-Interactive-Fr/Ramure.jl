@@ -7,8 +7,8 @@ each repository's own integration branch and proposes a version for each
 deliverable. A game can ship a major release while a library ships a patch.
 
 Version 0.1 ships read-only planning. Version 0.2
-adds explicit local checkout, integration and recovery. No command pushes,
-stashes or fetches. Previews use local tracking refs. A successful plan
+adds explicit local checkout, integration and recovery. Only an explicit reviewed push updates origins.
+Integration and push plans query live refs. Ramure never stashes. A successful plan
 describes a point in time and must be revalidated before writing.
 
 ## Install
@@ -345,6 +345,25 @@ It binds the origins, paths, feature tips, integration bases and current checkou
 After an interruption, use `ramure resume navigation --isolated --expect PIN`
 with the original digest. Omit `--isolated` throughout for an in-place group.
 A remote, dirty, or occupied branch discrepancy requires inspection before retrying.
+
+To send the completed integration, review the destinations and commits first.
+Each push has its own digest. Send the integration before preparing a publication,
+which replaces the local operation journal.
+
+```sh
+ramure plan push integrate navigation --isolated
+ramure push integrate navigation --isolated --expect INTEGRATION_PUSH_PIN
+ramure release check navigation
+ramure publish navigation --test --product-tags --expect RELEASE_PIN
+ramure plan push publish navigation
+ramure push publish navigation --expect PUBLICATION_PUSH_PIN
+```
+
+Integration sends the integration branch alone. Publication sends both release
+branches and any tags created by that operation. Git must support atomic pushes
+per repository. There is no transaction across repositories. After a network
+failure, review again and repeat with the same digest. Ramure skips completed
+repositories and stops on unexpected refs. Avoid concurrent remote writers.
 
 `ramure integrate navigation --test` and `ramure publish navigation --test`
 execute project tests in disposable clones of the candidate commits. Use

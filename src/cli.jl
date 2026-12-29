@@ -15,6 +15,8 @@ ramure resume NAME
 ramure resume publication NAME --expect PIN
 ramure check [--ci]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
+ramure plan push integrate|publish NAME [--isolated]
+ramure push integrate|publish NAME [--isolated] --expect PIN
 ramure plan publish FEATURE
 ramure release set FEATURE PACKAGE CHANGE
 ramure release check FEATURE
@@ -25,7 +27,7 @@ ramure publish NAME --test [--product-tags] [--expect PIN]
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
 
 CHANGE is fix, feature, breaking, patch, minor, major or X.Y.Z.
-Integration plans contact origins. Other plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
+Integration and push plans contact origins. Other plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
 
 function arguments(args, first)
     n = length(args) - first + 1
@@ -131,6 +133,17 @@ function cli(args, io)
             resume!(name,group;expected=args[end])
         end
         println(io,"Completed ",name)
+    elseif length(args) in (4,5) && args[1:2] == ["plan","push"]
+        length(args) == 4 || args[5] == "--isolated" || invalid(USAGE)
+        review = push_review(args[4],Symbol(args[3]);isolated=length(args)==5)
+        for row in review.rows
+            println(io,row.state," ",row.path," -> ",row.destination," ",join(first.(row.updates),", ")," -> ",row.candidate)
+        end
+        println(io,"Push review ",review.pin)
+    elseif length(args) in (5,6) && args[1] == "push" && args[end-1] == "--expect"
+        length(args) == 5 || args[4] == "--isolated" || invalid(USAGE)
+        result = push_group!(args[3],Symbol(args[2]);isolated=length(args)==6,expected=args[end])
+        println(io,"Verified ",length(result.rows)," remote repositories")
     elseif length(args) == 2 && args[1] == "resume"
         resume!(args[2])
         println(io, "Completed ", args[2])
