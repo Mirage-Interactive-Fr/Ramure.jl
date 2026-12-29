@@ -53,7 +53,7 @@ end
 Run trusted packages only. Each cell has its own source snapshot and writable depot.
 This is not a security sandbox. Supply the reviewed plan as expected to detect changes.
 """
-function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, committed=false, expected=nothing)
+function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, committed=false, expected=nothing, progress=identity)
     jobs isa Int && threads isa Int && 1 <= jobs <= 32 && 1 <= threads <= 64 ||
         invalid("Expected 1–32 jobs and 1–64 Julia threads")
     rows = battery_plan(name; root, instances, committed)
@@ -72,6 +72,7 @@ function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1,
                 (state=:failed,detail=cli_diagnostic(e))
             end
             results[i] = merge(row,outcome)
+            progress(results[i])
         end
     end
     return results
@@ -98,4 +99,16 @@ function battery_cli(args,io)
     end
     return plan || (any(r -> r.state == :passed,rows) &&
         all(r -> r.state in (:passed,:no_suite),rows)) ? 0 : 1
+end
+
+"""Digest an ordered test review including revisions, instance names and local edit policy."""
+function battery_pin(rows)
+    io = IOBuffer()
+    for row in rows
+        for field in (row.member,row.dir,row.head,row.instance,row.state,row.dirty)
+            value = string(field)
+            print(io,ncodeunits(value),':',value)
+        end
+    end
+    return bytes2hex(sha256(take!(io)))
 end

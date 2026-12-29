@@ -39,7 +39,11 @@ using Test, Ramure, TOML
             @test Ramure.cli(["plan","test","unit","bounds"],output) == 0
             @test occursin("Docs bounds",String(take!(output)))
         end
-        rows = run_battery("unit";root,instances,jobs=2,expected=plan)
+        finished = NamedTuple[]
+        rows = run_battery("unit";root,instances,jobs=2,expected=plan,progress=r->push!(finished,r))
+        @test length(finished) == length(rows)
+        @test battery_pin(plan) != battery_pin(reverse(plan))
+        @test battery_pin(plan) == battery_pin(battery_plan("unit";root,instances))
         rows[2].state == :passed || println(rows[2].detail)
         @test getproperty.(rows,:state) == [:failed,:passed,:no_suite,:no_suite]
         @test occursin("deliberate failure",rows[1].detail)
