@@ -260,6 +260,16 @@ describes the session sources. Target resolution additionally checks the
 generated manifest. Set `RAMURE_SESSION_PARENT` consistently to use a
 different existing parent directory.
 
+For tools that need a persistent Julia workspace, run
+`ramure resolve --session navigation` once after isolated checkout.
+This creates a parent Project.toml and Manifest.toml outside the repositories.
+It resolves all members together, including nested workspaces. To reuse
+unregistered local packages, add `--from /path/to/trusted/project`.
+Ramure imports local paths from that project's manifest, checks package
+identities and prefers the session worktrees by UUID. Registry dependencies
+are resolved afresh. Pkg may download dependencies. Existing parent files
+are never replaced. The command requires a filesystem supporting hard links.
+
 ```julia
 using Ramure
 session = open_session!("navigation")

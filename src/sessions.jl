@@ -169,3 +169,94 @@ function session_context(name::AbstractString; root=pwd(), workspace=nothing, pa
     isnothing(selected) && invalid("Current project is not a member of this feature")
     return (;root=selected, session)
 end
+
+function session_project(session, from)
+    selected = session_sources(session)
+    deps = Dict{String,String}()
+    sources = Dict{String,Dict{String,String}}()
+    if !isnothing(from)
+        project = joinpath(realpath(from), "Project.toml")
+        isfile(project) || invalid("Missing source project")
+        file = Base.project_file_manifest_path(project)
+        isnothing(file) && invalid("Missing source manifest")
+        data = TOML.parsefile(file)
+        startswith(get(data, "manifest_format", ""), "2.") || invalid("Expected a Julia v2 manifest")
+        for (name, rows) in table(data, "deps"), row in rows
+            id = row["uuid"]
+            (haskey(selected, id) || !haskey(row, "path")) && continue
+            path = realpath(joinpath(dirname(file), row["path"]))
+            metadata = TOML.parsefile(joinpath(path, "Project.toml"))
+            get(metadata, "name", nothing) == name && get(metadata, "uuid", nothing) == id ||
+                invalid("Source identity changed for $name")
+            haskey(deps, name) && invalid("Ambiguous source: $name")
+            deps[name] = id
+            sources[name] = Dict("path"=>path)
+        end
+    end
+    projects = sort!([basename(first(member)) for member in session.members])
+    return Dict{String,Any}("workspace"=>Dict("projects"=>projects), "deps"=>deps, "sources"=>sources)
+end
+
+function check_session_destination(dir)
+    verify_directory(dir)
+    for name in readdir(dir)
+        occursin(r"^(Julia)?(Project|Manifest(-v[0-9.]+)?)\.toml$"i, name) &&
+            invalid("Session environment already exists: $name")
+    end
+end
+
+"""
+    resolve_session!(name; from=nothing, root=pwd(), workspace=nothing, parent=session_parent())
+
+Create a shared Julia workspace above the feature worktrees. Optionally import
+local path dependencies from a trusted project with a manifest. Session members
+take precedence by UUID. Existing session environments are never replaced.
+"""
+function resolve_session!(name; from=nothing, root=pwd(), workspace=nothing, parent=session_parent())
+    session = session_context(name; root, workspace, parent).session
+    dir = session.directory
+    return with_locks(session.members) do
+        check_session_destination(dir)
+        project = session_project(session, from)
+        selected = session_sources(session)
+        mktempdir(dir) do stage
+            trial = deepcopy(project)
+            trial["workspace"]["projects"] = joinpath.("..", project["workspace"]["projects"])
+            save(file, data) = open(io -> TOML.print(io, data; sorted=true), file, "w")
+            save(joinpath(stage, "Project.toml"), trial)
+            host = "using Pkg; VERSION.major == $(VERSION.major) && VERSION.minor == $(VERSION.minor) || error(\"Session Julia minor differs from host\"); "
+            verify = "Pkg.is_manifest_current(Pkg.Types.Context()) === true || error(\"Stale workspace manifest\")"
+            run(julia_command(stage, ["-e", host * "Pkg.resolve(;io=devnull); " * verify]))
+            manifest = manifest_data(joinpath(stage, "Manifest.toml"))
+            locked = identities(manifest)
+            for (package, id) in project["deps"]
+                haskey(locked, id) && locked[id][3] == project["sources"][package]["path"] ||
+                    invalid("Wrong local source for $package")
+            end
+            for (id, path) in selected
+                haskey(locked, id) && locked[id][3] == path || invalid("Wrong workspace source for $id")
+            end
+            save(joinpath(stage, "Project.toml"), project)
+            save(joinpath(stage, "Manifest.toml"), manifest)
+            check_session_destination(dir)
+            session_context(name; root, workspace, parent).session.members == session.members &&
+                session_sources(session) == selected && session_project(session, from) == project ||
+                invalid("Session changed during resolution")
+            installed = Pair{String,String}[]
+            try
+                for file in ("Manifest.toml", "Project.toml")
+                    src, dst = joinpath(stage, file), joinpath(dir, file)
+                    hardlink(src, dst)
+                    push!(installed, src=>dst)
+                end
+                run(julia_command(dir, ["-e", host * verify]))
+            catch
+                for (src, dst) in reverse(installed)
+                    !islink(dst) && isfile(dst) && samefile(src, dst) && rm(dst)
+                end
+                rethrow()
+            end
+            return joinpath(dir, "Manifest.toml")
+        end
+    end
+end

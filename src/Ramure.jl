@@ -11,7 +11,7 @@ export check_julia, julia_status, read_project, inspect_repo, plan_checkout, pla
 export push_review, push_group!
 export feature_members, checkout!, integration_review, integrate!, resume!, operation_status
 export member_tags, release_matrix, release_check, release_pin, set_release!, publish!, pending_publication, resume_publication!
-export open_session!, session_sources, session_context
+export open_session!, session_sources, session_context, resolve_session!
 export create_target!, prepare_target!, with_target, run_target, target_extras
 
 include("project.jl")
