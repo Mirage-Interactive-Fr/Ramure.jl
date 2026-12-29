@@ -121,6 +121,25 @@ Resolve a disposable execution environment for a trusted target. Call
 environment exists exclusively during the callback.
 """
 function with_target(f, name; root=pwd(), session=nothing)
+    return mktempdir(scratch_parent(realpath(root))) do scratch
+        prepared = prepare_target!(scratch, name; root, session)
+        f(prepared.environment, prepared.script)
+    end
+end
+
+"""
+    prepare_target!(scratch, name; root=pwd(), session=nothing)
+
+Resolve a trusted target for a host that starts and monitors a separate process.
+Supply a private, empty directory. The returned named tuple contains the
+absolute path of the environment under `scratch/target` and the original script.
+The host owns the directory and must clean it up after the process exits or
+preparation fails. Use [`with_target`](@ref) for scoped execution.
+"""
+function prepare_target!(scratch::AbstractString, name; root=pwd(), session=nothing)
+    isdir(scratch) && !islink(scratch) && isempty(readdir(scratch)) ||
+        invalid("Target preparation requires a private empty directory")
+    scratch = realpath(scratch)
     selected = isnothing(session) ? Dict{String,String}() : session_sources(session)
     p = read_project(root)
     haskey(p.targets, name) || invalid("Unknown target: $name")
@@ -132,28 +151,26 @@ function with_target(f, name; root=pwd(), session=nothing)
     if isnothing(file) && (haskey(data, "workspace") || !isnothing(Base.base_project(project)))
         invalid("Instantiate the Julia workspace before preparing targets")
     end
-    return mktempdir(scratch_parent(p.root)) do scratch
-        primary = isnothing(file) ? materialize(joinpath(scratch, "base"), target_project(p.root, data, String[], selected), nothing) :
-                  manifest_data(file)
-        for rows in values(table(primary, "deps")), dep in rows
-            id = dep["uuid"]
-            haskey(selected, id) || continue
-            for key in ("git-tree-sha1", "repo-url", "repo-rev", "repo-subdir", "pinned")
-                delete!(dep, key)
-            end
-            dep["path"] = selected[id]
-            metadata = TOML.parsefile(joinpath(selected[id], "Project.toml"))
-            haskey(metadata, "version") && (dep["version"] = metadata["version"])
+    primary = isnothing(file) ? materialize(joinpath(scratch, "base"), target_project(p.root, data, String[], selected), nothing) :
+              manifest_data(file)
+    for rows in values(table(primary, "deps")), dep in rows
+        id = dep["uuid"]
+        haskey(selected, id) || continue
+        for key in ("git-tree-sha1", "repo-url", "repo-rev", "repo-subdir", "pinned")
+            delete!(dep, key)
         end
-        env = joinpath(scratch, "target")
-        resolved = materialize(env, target_project(p.root, data, extra, selected), primary)
-        check_shared(primary, resolved)
-        for (id, identity) in identities(resolved)
-            haskey(selected, id) || continue
-            identity[3] == selected[id] || invalid("Incorrect session source for $(identity[1])")
-        end
-        f(env, p.targets[name])
+        dep["path"] = selected[id]
+        metadata = TOML.parsefile(joinpath(selected[id], "Project.toml"))
+        haskey(metadata, "version") && (dep["version"] = metadata["version"])
     end
+    env = joinpath(scratch, "target")
+    resolved = materialize(env, target_project(p.root, data, extra, selected), primary)
+    check_shared(primary, resolved)
+    for (id, identity) in identities(resolved)
+        haskey(selected, id) || continue
+        identity[3] == selected[id] || invalid("Incorrect session source for $(identity[1])")
+    end
+    return (; environment=env, script=p.targets[name])
 end
 
 """Run a named script in a new Julia process rooted at the owning project."""
