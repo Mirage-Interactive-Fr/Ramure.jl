@@ -174,6 +174,9 @@ function cli(args, io)
         rows = release_matrix(args[3])
         for row in rows
             println(io, row.name, " ", row.previous, " -> ", row.proposed, " ", row.action)
+            for tag in member_tags(row)
+                println(io,"  --all-tags: ",tag)
+            end
             for msg in row.blockers
                 println(io, "  ! ", msg)
             end

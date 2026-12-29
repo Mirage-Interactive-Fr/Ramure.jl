@@ -16,7 +16,7 @@ function push_destination(root, origin)
     inspect_repo(root).dirty && invalid("Uncommitted changes at $root")
 end
 
-function push_state(root, origin, updates, candidate, release_tag)
+function push_state(root, origin, updates, candidate, release_tags)
     push_destination(root,origin)
     refs = first.(updates)
     remote = Dict{String,String}()
@@ -31,7 +31,7 @@ function push_state(root, origin, updates, candidate, release_tag)
     all(ref -> get(remote,ref,"") == candidate, refs) && return :sent
     all(u -> get(remote,first(u),"") == last(u), updates) ||
         invalid("Unexpected remote refs at $root")
-    isnothing(release_tag) || check_remote_version(root,release_tag)
+    foreach(tag -> check_remote_version(root,tag),release_tags)
     return :pending
 end
 
@@ -74,15 +74,19 @@ function push_plan(name, mode, root, group)
         if mode === :publish
             check_branch(path,project.publication)
             push!(updates,"refs/heads/" * project.publication => base)
-            item["tag_mode"] == "local" && push!(updates,"refs/tags/" * item["tag"] => "")
+            if item["tag_mode"] == "local"
+                for tag in publication_tags(item)
+                    push!(updates,"refs/tags/" * tag => "")
+                end
+            end
         else
             branch = "feature/$name"
             check_branch(path,branch)
             item["branch"] == branch && headref(path,branch) == tip || invalid("Feature advanced")
         end
         destination = destination_label(origin)
-        release_tag = mode === :publish ? item["tag"] : nothing
-        state = push_state(path,origin,updates,candidate,release_tag)
+        release_tags = mode === :publish ? publication_tags(item) : String[]
+        state = push_state(path,origin,updates,candidate,release_tags)
         put(path)
         put(origin)
         put(candidate)
@@ -90,7 +94,7 @@ function push_plan(name, mode, root, group)
             put(ref)
             put(old)
         end
-        push!(rows,(;path,destination,candidate,updates,state,release_tag))
+        push!(rows,(;path,destination,candidate,updates,state,release_tags))
     end
     return (;rows,pin=bytes2hex(sha256(take!(io))))
 end
@@ -118,7 +122,7 @@ function push_group!(name,mode;expected,root=get(ENV,"RAMURE_WORKSPACE",pwd()),i
         origins = Dict(group)
         for row in plan.rows
             path = row.path
-            state() = push_state(path,origins[path],row.updates,row.candidate,row.release_tag)
+            state() = push_state(path,origins[path],row.updates,row.candidate,row.release_tags)
             state() === :sent && continue
             specs = [row.candidate * ":" * first(u) for u in row.updates]
             cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $path push --atomic --no-follow-tags --recurse-submodules=no --porcelain origin $specs`

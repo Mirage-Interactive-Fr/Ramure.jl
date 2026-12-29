@@ -55,8 +55,9 @@ function read_project(dir::AbstractString=pwd())
     root = realpath(dir)
     data = TOML.parsefile(joinpath(root, "Project.toml"))
     cfg = table(data, "ramure")
-    checkkeys(cfg, ("schema", "kind", "integration_line", "publication_line", "maintenance_suffix", "work_prefixes", "targets", "repositories", "features"), "ramure")
+    checkkeys(cfg, ("schema", "kind", "integration_line", "publication_line", "maintenance_suffix", "work_prefixes", "targets", "repositories", "features", "member_tags"), "ramure")
     get(cfg, "schema", 1) === 1 || invalid("Unsupported Ramure schema")
+    member_prefixes(data)
     kind = field(cfg, "kind", haskey(data, "etendu") ? "application" : "package")
     kind in ("application", "package") || invalid("Unknown kind: $kind")
     dev = field(cfg, "integration_line", "dev")
@@ -80,4 +81,19 @@ function read_project(dir::AbstractString=pwd())
     end
     v = haskey(data, "version") ? version_number(data["version"]) : nothing
     return Project(root, field(data, "name", basename(root)), v, Symbol(kind), dev, mainline, suffix, String[prefixes...], targets)
+end
+
+function member_prefixes(data)
+    prefixes = table(table(data,"ramure"),"member_tags")
+    isempty(prefixes) && return prefixes
+    projects = get(table(data,"workspace"),"projects",String[])
+    projects isa AbstractVector || invalid("Expected workspace projects")
+    for (path,prefix) in prefixes
+        path in projects && occursin(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\z",path) ||
+            invalid("Tag path must name a workspace member: $path")
+        prefix isa String && occursin(r"^[A-Za-z0-9][A-Za-z0-9_-]*-v\z",prefix) ||
+            invalid("Expected a member tag prefix ending in -v")
+    end
+    allunique(lowercase.(collect(values(prefixes)))) || invalid("Duplicate member tag prefix")
+    return prefixes
 end

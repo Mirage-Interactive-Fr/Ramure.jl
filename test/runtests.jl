@@ -815,3 +815,63 @@ end
         end
     end
 end
+
+@testset "Workspace members publish their own tags in the root transaction" begin
+    mktempdir() do directory
+        root = repo(directory,"Tool";app=true)
+        remote = root*".git"
+        git(args...) = run(`git -C $root $args`)
+        config = joinpath(root,"Project.toml")
+        initial = read(config,String)
+        declared = initial*"\n[workspace]\nprojects = [\"runtime\"]\n[ramure.member_tags]\nruntime = \"runtime-v\"\n"
+        write(config,replace(declared,"runtime-v"=>"unsafe/path-v"))
+        @test_throws ArgumentError read_project(root)
+        write(config,declared)
+        package = joinpath(mkdir(joinpath(root,"runtime")),"Project.toml")
+        id = "13ae42b8-6e9a-471d-b42c-bb6d0276b65c"
+        write(package,"name = \"Runtime\"\nuuid = \"$id\"\nversion = \"1.1.0\"\n")
+        git("add",".")
+        git("commit","-qm","initial member")
+        git("update-ref","refs/heads/main","HEAD")
+        write(config,replace(declared,"0.5.2"=>"0.6.0"))
+        git("commit","-qam","tool version")
+        @test isempty(member_tags(only(release_matrix("local";root))))
+        write(joinpath(root,"runtime","change.txt"),"updated")
+        git("add",".")
+        git("commit","-qm","change without bump")
+        @test_throws ArgumentError release_matrix("local";root)
+        write(package,replace(read(package,String),"1.1.0"=>"1.1.1"))
+        git("commit","-qam","member version")
+        git("switch","-qc","feature/local")
+        git("clone","-q","--bare",root,remote)
+        git("remote","set-url","origin",remote)
+        git("fetch","-q","origin")
+        plan = release_matrix("local";root)
+        @test member_tags(only(plan)) == ["runtime-v1.1.1"]
+        pin = release_pin("local",plan;root,tag_mode=:local)
+        git("tag","runtime-v1.1.2")
+        @test_throws ArgumentError release_check(release_matrix("local";root))
+        git("tag","-d","runtime-v1.1.2")
+        run(`git -C $remote tag runtime-v1.1.2 main`)
+        publish() = publish!("local";root,tag_mode=:local,expected=pin,validate=Returns(true))
+        @test_throws ArgumentError publish()
+        run(`git -C $remote tag -d runtime-v1.1.2`)
+        lockfile = joinpath(Ramure.common_dir(root),"refs","tags","runtime-v1.1.1.lock")
+        before = Ramure.headref(root,"main")
+        write(lockfile,"busy")
+        try
+            @test_throws ProcessFailedException publish()
+        finally
+            rm(lockfile)
+        end
+        @test Ramure.headref(root,"main")==before
+        @test isempty(Ramure.git(root,"tag"))
+        @test resume_publication!("local";root,expected=pin)["complete"]
+        review = push_review("local",:publish;root)
+        @test length(only(review.rows).updates)==4
+        @test only(push_group!("local",:publish;root,expected=review.pin).rows).state === :sent
+        for tag in ("runtime-v1.1.1","v0.6.0")
+            @test Ramure.git(remote,"rev-parse","refs/tags/$tag")==Ramure.headref(root,"main")
+        end
+    end
+end

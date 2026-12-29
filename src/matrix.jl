@@ -73,13 +73,56 @@ function check_version_floor(root, previous, proposed, report; applied_tag=nothi
     end
 end
 
+"""Return the extra tags for changed workspace packages in the integrated commit."""
+function member_tags(row::ReleaseRow)
+    row.action == "none" && return String[]
+    data = TOML.parse(git(row.root,"show",row.tip*":Project.toml"))
+    prefixes = member_prefixes(data)
+    tags = String[]
+    for path in sort!(collect(keys(prefixes)))
+        file = path*"/Project.toml"
+        function metadata(oid)
+            item = git(row.root,"ls-tree",oid,"--",":(literal)"*file)
+            occursin(r"^100(644|755) blob ",item) || invalid("Missing workspace member at $file")
+            return TOML.parse(git(row.root,"show",oid*":"*file))
+        end
+        current = metadata(row.tip)
+        name = field(current,"name","")
+        id = field(current,"uuid","")
+        !isempty(name) && tryparse(Base.UUID,id) !== nothing || invalid("Invalid package identity at $file")
+        version = version_number(get(current,"version",nothing))
+        if !isempty(git(row.root,"ls-tree",row.base,"--",":(literal)"*path))
+            old = metadata(row.base)
+            get(old,"name",nothing)==name && get(old,"uuid",nothing)==id ||
+                invalid("Workspace package identity changed at $file")
+            prior = version_number(get(old,"version",nothing))
+            version >= prior || invalid("Version decreased for $name")
+            if version == prior
+                git(row.root,"rev-parse",row.base*":"*path) == git(row.root,"rev-parse",row.tip*":"*path) ||
+                    invalid("Prepare a new version for changed workspace member $name")
+                continue
+            end
+        end
+        push!(tags,prefixes[path]*string(version))
+    end
+    return tags
+end
+
+function tag_parts(tag)
+    parts = match(r"^((?:[A-Za-z0-9][A-Za-z0-9_-]*-)?v)([0-9]+\.[0-9]+\.[0-9]+)\z",tag)
+    isnothing(parts) && invalid("Invalid release tag")
+    return String(parts[1]),version_number(String(parts[2]))
+end
+
+publication_tags(row) = [row["tag"]; get(row,"member_tags",String[])]
+
 # Local tracking refs may omit tags published by other maintainers.
 function check_remote_version(root, tag)
-    proposed = version_number(tag[2:end])
-    refs = git(root,"ls-remote","--refs","--tags","origin","refs/tags/v*")
+    prefix,proposed = tag_parts(tag)
+    refs = git(root,"ls-remote","--refs","--tags","origin","refs/tags/"*prefix*"*")
     for line in split(refs,'\n';keepempty=false)
         ref = last(split(line,'\t'))
-        v = tryparse(VersionNumber,chopprefix(ref,"refs/tags/v"))
+        v = tryparse(VersionNumber,chopprefix(ref,"refs/tags/"*prefix))
         isnothing(v) || proposed > v || invalid("Version does not exceed remote $ref")
     end
 end
@@ -217,6 +260,18 @@ function reviewed_matrix(name, root, choices, recovery)
     end
     for row in rows
         row.action == "none" && continue
+        for tag in member_tags(row)
+            prefix,version = tag_parts(tag)
+            for other in split(git(row.root,"tag","--list",prefix*"*"),'\n';keepempty=false)
+                applied = get(recovery,row.root,nothing)
+                if applied !== nothing && other == tag && tag in get(applied,"member_tags",String[]) &&
+                        headref(row.root,row.publication)==applied["candidate"]
+                    continue
+                end
+                previous = tryparse(VersionNumber,chopprefix(other,prefix))
+                isnothing(previous) || version > previous || push!(row.blockers,"Version does not exceed $other")
+            end
+        end
         docs = release_documents(row,metadata[row.name])
         for (directory,data) in sort!(collect(docs);by=first)
             for (dep,source) in sort!(collect(table(data,"sources"));by=first)
@@ -294,8 +349,10 @@ function check_publication(row, origin, candidate)
     if !isempty(candidate) && current == (candidate,candidate)
         git(root,"remote","get-url","origin") == origin || invalid("Origin changed at $root")
         if row["tag_mode"] == "local"
-            git(root,"rev-parse","--verify","refs/tags/" * row["tag"]) == candidate ||
-                invalid("Release tag changed at $root")
+            for tag in publication_tags(row)
+                git(root,"rev-parse","--verify","refs/tags/" * tag) == candidate ||
+                    invalid("Release tag changed at $root")
+            end
         end
         return true
     end
@@ -303,8 +360,10 @@ function check_publication(row, origin, candidate)
     inspect_repo(root).dirty && invalid("Dirty checkout at $root")
     (occupied(root, mainline) || occupied(root, dev)) && invalid("Release lines occupied at $root")
     verify_origin(root, origin, dev, tip, mainline, base; require_branch=true)
-    check_remote_version(root,row["tag"])
-    isempty(git(root, "tag", "--list", row["tag"])) || invalid("Local tag exists")
+    for tag in publication_tags(row)
+        check_remote_version(root,tag)
+        isempty(git(root, "tag", "--list", tag)) || invalid("Local tag exists")
+    end
     git(root, "merge-base", "--is-ancestor", base, tip)
     return false
 end
@@ -323,9 +382,11 @@ function apply_publication(data, file, members)
         next = row["candidate"]
         if !check_publication(row, origins[root], next)
             mainline, dev = row["main"], row["dev"]
-            base, tip, tag = row["base"], row["tip"], row["tag"]
+            base, tip = row["base"], row["tip"]
             commands = "update refs/heads/$mainline $next $base\nupdate refs/heads/$dev $next $tip\n"
-            commands *= row["tag_mode"] == "local" ? "create refs/tags/$tag $next\n" : "verify refs/tags/$tag " * repeat("0", length(next)) * "\n"
+            for tag in publication_tags(row)
+                commands *= row["tag_mode"] == "local" ? "create refs/tags/$tag $next\n" : "verify refs/tags/$tag " * repeat("0", length(next)) * "\n"
+            end
             run(pipeline(`git -C $root update-ref --no-deref --stdin -m "Ramure release"`; stdin=IOBuffer(commands)))
         end
         row["state"] = "done"
@@ -380,7 +441,8 @@ function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mo
     end
     mode(r) = publication_tag_mode(r,tag_mode)
     items = [Dict("root"=>r.root, "base"=>r.base, "tip"=>r.tip, "main"=>r.publication,
-                  "dev"=>r.integration, "tag"=>"v$(r.proposed)", "tag_mode"=>string(mode(r)))
+                  "dev"=>r.integration, "tag"=>"v$(r.proposed)", "tag_mode"=>string(mode(r)),
+                  "member_tags"=>tag_mode === :local ? member_tags(r) : String[])
              for r in plan if r.action != "none"]
     for item in items
         check_publication(item, origins[item["root"]], "")
@@ -429,6 +491,8 @@ function recovery_review(name, root, members, data)
         (item["root"],item["dev"],item["main"],item["tag"],item["tag_mode"]) ==
             (r.root,r.integration,r.publication,"v$(r.proposed)",string(publication_tag_mode(r,mode))) ||
             invalid("Publication entry changed")
+        get(item,"member_tags",String[]) == (mode === :local ? member_tags(r) : String[]) ||
+            invalid("Workspace tags changed")
         candidate = item["candidate"]
         current = (headref(r.root,r.publication),headref(r.root,r.integration))
         if current == (candidate,candidate)
