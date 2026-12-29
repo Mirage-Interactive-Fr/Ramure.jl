@@ -490,3 +490,28 @@ end
         @test_throws ArgumentError matrix()
     end
 end
+
+@testset "First Julia project on a tagged application" begin
+    mktempdir() do root
+        dir = repo(root, "Studio"; app=true)
+        git(args...) = run(`git -C $dir $args`)
+        file = joinpath(dir, "Project.toml")
+        git("rm", "-q", "Project.toml")
+        git("commit", "-qm", "standalone application")
+        git("update-ref", "refs/heads/main", "HEAD")
+        write(file, "version='1.1.0'\n[ramure]\nkind='application'\n")
+        git("add", "Project.toml")
+        git("commit", "-qm", "declare application")
+        matrix() = release_matrix("local"; root=dir)
+        @test_throws ArgumentError matrix()
+        git("tag", "v1.0.0", "main")
+        @test only(matrix()).previous == v"1.0.0"
+        @test release_check(matrix())
+        git("tag", "v1.0.1", "main")
+        @test_throws ArgumentError matrix()
+        write(file, "[ramure]\nkind='application'\n")
+        git("commit", "-qam", "missing version")
+        git("tag", "v1.2.0", "HEAD")
+        @test_throws ArgumentError Ramure.version_at(dir, "HEAD"; previous_application=true)
+    end
+end
