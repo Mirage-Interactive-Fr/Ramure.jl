@@ -80,14 +80,22 @@ jobs:
         env:
           TAG: ${{ needs.source.outputs.tag }}
           JULIA_NUM_PRECOMPILE_TASKS: '2'
+          # Target the architecture baseline, independent of the hosted runner CPU.
+          JULIA_CPU_TARGET: generic
         run: |
           set -eu
           julia --startup-file=no -e 'using TOML; v=TOML.parsefile("Project.toml")["version"]; @assert isempty(ENV["TAG"]) || ENV["TAG"] == "v"*v'
           julia --startup-file=no --project=compiler -e 'using Pkg; Pkg.add(PackageSpec(name="JuliaC", version="0.3.9"))'
           julia --startup-file=no --project=compiler -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe ramure --bundle bundle --trim=no .
+          unset JULIA_CPU_TARGET
           bundle/bin/ramure --version
           bundle/bin/ramure check --ci
           bundle/bin/ramure status
+          if bundle/bin/ramure --help | grep -q "ramure new script"; then
+            cli="$PWD/bundle/bin/ramure"
+            mkdir trial
+            (cd trial && printf "[deps]\n" > Project.toml && "$cli" new script simulate && "$cli" run simulate && test ! -f Manifest.toml)
+          fi
           cp LICENSE README.md bundle/
           tar -czf "ramure-$RUNNER_OS-$RUNNER_ARCH.tar.gz" -C bundle .
       - uses: actions/upload-artifact@v7
