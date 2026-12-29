@@ -42,6 +42,17 @@ function cli(args, io)
             println(io, name, " ", relpath(p.targets[name], p.root))
         end
         println(io, "Project settings valid")
+        if args == ["status", "julia"]
+            report = julia_status(p.root)
+            println(io, "Manifest ", something(report.manifest, "(unresolved)"))
+            for row in report.entries
+                println(io, row.name, " ", row.uuid, " ", row.source,
+                        " locked=", something(row.locked, "-"),
+                        " path=", something(row.path, "-"),
+                        " checkout=", something(row.actual, "-"),
+                        " state=", row.state)
+            end
+        end
     elseif length(args) in (2,3) && args[1] == "checkout"
         members = feature_members(args[2])
         if length(args) == 3 && args[3] == "--isolated"
