@@ -154,17 +154,24 @@ end
         before = Ramure.headref(x, "dev")
         @test_throws ArgumentError integrate!("nav", group; validate=rows -> false)
         @test Ramure.headref(x, "dev") == before
+        review = integration_review("nav",group)
+        @test review.pin != integration_review("nav",reverse(group)).pin
+        @test_throws "Integration plan changed" integrate!("nav",group;expected="old",validate=Returns(true))
+        @test Ramure.headref(x,"dev") == before
         # Simulate interruption after the first local update and before recording it.
         rows = Ramure.prepare("nav", group, "integrate")
         Ramure.candidates!(rows)
         journal = Dict{String,Any}("name"=>"nav", "mode"=>"integrate", "complete"=>false, "rows"=>rows)
+        journal["review"] = review.pin
         Ramure.write_journal(Ramure.journal(x), journal)
         Ramure.apply_record(rows[1], :current, "integrate")
         write(joinpath(y, "dirty"), "keep")
-        @test_throws ArgumentError resume!("nav", group)
+        @test_throws ArgumentError resume!("nav", group;expected=review.pin)
         @test Ramure.headref(y, "dev") == rows[2]["base"]
         rm(joinpath(y, "dirty"))
-        @test resume!("nav", group)["complete"]
+        @test_throws ArgumentError resume!("nav",group)
+        @test_throws ArgumentError resume!("nav",group;expected="old")
+        @test resume!("nav", group;expected=review.pin)["complete"]
         @test operation_status(x)["complete"]
         for (i,p) in enumerate([x,y])
             @test Ramure.headref(p,"dev") == rows[i]["candidate"]
@@ -289,6 +296,18 @@ end
                     @test Ramure.identities(Ramure.manifest_data(joinpath(env,"Manifest.toml")))[innerid][3] == realpath(inner)
                     run(Ramure.julia_command(env,[script]))
                 end
+                run(`git -C $dest add .`)
+                run(`git -C $dest commit -qm nested`)
+                @test_throws "Integration branch is in use" integration_review("example",session.members)
+                run(`git -C $root switch -qc independent`)
+                out = IOBuffer()
+                @test Ramure.cli(["plan","integrate","example","--isolated"],out) == 0
+                pin = integration_review("example",session.members).pin
+                @test endswith(String(take!(out)), "Review $pin\n")
+                @test_throws "Integration plan changed" Ramure.cli(
+                    ["integrate","example","--test","--isolated","--expect","stale"],out)
+                @test integrate!("example",session.members;validate=Returns(true),expected=pin)["complete"]
+                @test Ramure.cli(["resume","example","--isolated","--expect",pin],out) == 0
                 run(`git -C $dest switch -q --detach`)
                 @test_throws ArgumentError session_context("example")
             end
