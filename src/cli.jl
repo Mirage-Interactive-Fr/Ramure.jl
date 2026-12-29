@@ -1,5 +1,6 @@
 const USAGE = """
 ramure status [julia]
+ramure new script NAME [EXTRA ...]
 ramure run TARGET [ARGS ...]
 ramure checkout NAME [--dry-run | --isolated]
 ramure resume NAME
@@ -27,6 +28,8 @@ function cli(args, io)
         println(io, USAGE)
     elseif args == ["--version"]
         println(io, "ramure 0.2.0")
+    elseif length(args) >= 3 && args[1:2] == ["new", "script"]
+        println(io, create_target!(args[3]; extras=args[4:end]))
     elseif length(args) >= 2 && first(args) == "run"
         run_target(args[2]; args=args[3:end])
     elseif args == ["status"]

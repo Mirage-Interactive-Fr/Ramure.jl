@@ -176,6 +176,15 @@ manual recovery. No rollback or force update is attempted.
 
 ## Script environments
 
+Create a script with `ramure new script simulate`, then edit
+`scripts/simulate.jl` and run `ramure run simulate`. To enable an existing
+extra such as Test, use `ramure new script verify Test`. The command appends
+a target to Project.toml and preserves existing text. It refuses to replace
+a script or target. Creating the script requires hard link support. Editors
+can call `create_target!("simulate"; root, expected=project_text)` to reject
+a stale view. The script and project are separate filesystem operations.
+After an abrupt shutdown, check both before retrying.
+
 Use the main project's UUID and compatibility entries. A target can activate
 additional names already in `[extras]` or `[weakdeps]`. For example, this
 repository runs its suite with `ramure run test`.

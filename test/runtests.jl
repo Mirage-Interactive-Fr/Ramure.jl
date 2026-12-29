@@ -542,3 +542,42 @@ end
         @test_throws ArgumentError stage(id, "1")
     end
 end
+
+@testset "Script authoring preserves user files and dependency ownership" begin
+    mktempdir() do root
+        file = joinpath(root, "Project.toml")
+        original = "# Keep this comment\n[extras]\nTest = \"8dfed614-e22c-5e08-85e1-65c5234f0b40\""
+        write(file, original)
+        for name in ("../escape", "play.jl", "A\n", "aux", "LPT1", "a.b", "")
+            @test_throws ArgumentError create_target!(name; root)
+        end
+        @test_throws ArgumentError create_target!("sample"; root, expected="")
+        @test_throws ArgumentError create_target!("sample"; root, extras=["Missing"])
+        @test readdir(root) == ["Project.toml"]
+        path = create_target!("sample"; root, extras=["Test"], expected=original)
+        @test read_project(root).targets["sample"] == realpath(path)
+        @test startswith(read(file,String), original)
+        @test readdir(dirname(path)) == ["sample.jl"]
+        @test readchomp(`$(Base.julia_cmd()) --startup-file=no $path`) == "sample"
+        write(path,"user content")
+        saved = read(file,String)
+        @test_throws ArgumentError create_target!("Sample"; root)
+        @test read(path,String) == "user content"
+        write(joinpath(root,"scripts","other.jl"),"existing")
+        @test_throws ArgumentError create_target!("other"; root)
+        @test read(file,String) == saved
+        cd(root) do
+            io = IOBuffer()
+            Ramure.cli(["new","script","simulate"],io)
+            @test chomp(String(take!(io))) == read_project().targets["simulate"]
+        end
+    end
+    if Sys.isunix()
+        mktempdir() do root
+            write(joinpath(root,"Project.toml"),"[deps]\n")
+            symlink(mkdir(joinpath(root,"external")),joinpath(root,"scripts"))
+            @test_throws ArgumentError create_target!("example";root)
+            @test isempty(readdir(joinpath(root,"external")))
+        end
+    end
+end
