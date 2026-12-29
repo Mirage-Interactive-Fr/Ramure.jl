@@ -139,6 +139,24 @@ end
     end
 end
 
+# Simulate another writer while the last member is changing. Only the
+# disposable repository runs the hook, and the marker is never tracked.
+function concurrent_edit(f, repo, hook, target)
+    mktempdir() do hooks
+        path = joinpath(hooks,hook)
+        write(path, "#!/bin/sh\nprintf concurrent > \"\$RAMURE_TEST_MARKER\"\n")
+        chmod(path,0o755)
+        run(`git -C $repo config core.hooksPath $hooks`)
+        try
+            withenv(f,"RAMURE_TEST_MARKER"=>target)
+        finally
+            run(`git -C $repo config --unset core.hooksPath`)
+        end
+    end
+    @test read(target,String) == "concurrent"
+    rm(target)
+end
+
 @testset "coordinated work and recovery" begin
     mktempdir() do root
         paths = [repo(root, name) for name in ("X", "Y", "Z")]
@@ -168,6 +186,11 @@ end
         @test_throws ArgumentError checkout!("nav", group)
         @test inspect_repo(x).branch == "dev"
         rm(joinpath(y, "untracked"))
+        concurrent_edit(y,"post-checkout",joinpath(x,"concurrent")) do
+            @test_throws "Dirty checkout" checkout!("nav",group)
+            @test !operation_status(x)["complete"]
+        end
+        @test resume!("nav",group)["complete"]
         @test checkout!("nav", group)["complete"]
         @test inspect_repo(z).branch == "dev"
         @test checkout!("nav", group)["complete"]
@@ -197,6 +220,10 @@ end
         rm(joinpath(y, "dirty"))
         @test_throws ArgumentError resume!("nav",group)
         @test_throws ArgumentError resume!("nav",group;expected="old")
+        concurrent_edit(y,"reference-transaction",joinpath(x,"concurrent")) do
+            @test_throws "Dirty checkout" resume!("nav",group;expected=review.pin)
+            @test !operation_status(x)["complete"]
+        end
         @test resume!("nav", group;expected=review.pin)["complete"]
         @test operation_status(x)["complete"]
         for (i,p) in enumerate([x,y])
@@ -530,6 +557,10 @@ end
         delete!(first(data["rows"]),"state")
         Ramure.write_journal(file,data)
         @test pending_publication("nav";root).completed == ["Lib"]
+        concurrent_edit(game,"reference-transaction",joinpath(libs,"concurrent")) do
+            @test_throws "Dirty checkout" resume_publication!("nav";root,expected=reviewed)
+            @test !Ramure.TOML.parsefile(file)["complete"]
+        end
         result = resume_publication!("nav";root,expected=reviewed)
         @test Ramure.headref(libs,"main") == done
         @test isnothing(pending_publication("nav";root))

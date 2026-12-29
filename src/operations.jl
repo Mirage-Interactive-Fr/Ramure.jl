@@ -158,6 +158,11 @@ function apply_group(file, data, members)
         r["state"] = "done"
         write_journal(file, data)
     end
+    # A later checkout or ref transaction can run hooks touching earlier members.
+    for (r, member) in zip(rows, members)
+        check_record(r, member, mode, data["name"]) == :done ||
+            invalid("Group changed before completion at " * r["root"])
+    end
     data["complete"] = true
     write_journal(file, data)
     return data

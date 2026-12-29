@@ -184,7 +184,10 @@ The integration branch must be free in every worktree. Only the local
 integration refs move. Each update checks both expected heads under Git
 locks. Other programs do not honor Ramure's cooperative locks.
 
-Git has no transaction spanning repositories. If interrupted, inspect
+Git has no transaction spanning repositories. Before marking a local operation
+complete, Ramure checks the participating worktrees and refs again. A change
+detected during this pass leaves the journal open for recovery. Other tools
+can still change a repository after it has been checked. If interrupted, inspect
 `operation_status(first(members).first)` and use `ramure resume navigation`
 with the same workspace. Ramure recognizes a candidate already applied even
 if the process stopped before recording it. A changed head or dirty worktree
