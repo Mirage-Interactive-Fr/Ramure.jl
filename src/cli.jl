@@ -18,12 +18,14 @@ ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
 ramure plan publish FEATURE
 ramure release set FEATURE PACKAGE CHANGE
 ramure release check FEATURE
-ramure integrate NAME --test
+ramure plan integrate NAME [--isolated]
+ramure integrate NAME --test [--isolated] --expect PIN
+ramure resume NAME [--isolated] --expect PIN
 ramure publish NAME --test [--product-tags] [--expect PIN]
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
 
 CHANGE is fix, feature, breaking, patch, minor, major or X.Y.Z.
-Plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
+Integration plans contact origins. Other plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
 
 function arguments(args, first)
     n = length(args) - first + 1
@@ -106,6 +108,29 @@ function cli(args, io)
     elseif length(args) == 5 && args[1:2] == ["resume","publication"] && args[4] == "--expect"
         resume_publication!(args[3];expected=args[5])
         println(io, "Completed local publication for ",args[3])
+    elseif length(args) in (3,4) && args[1:2] == ["plan","integrate"] &&
+           (length(args) == 3 || args[4] == "--isolated")
+        name = args[3]
+        group = length(args) == 4 ? session_context(name).session.members : feature_members(name)
+        review = integration_review(name,group)
+        for row in review.rows
+            println(io,row["root"]," ",row["dev"]," ",row["base"]," <- ",row["branch"]," ",row["tip"])
+        end
+        println(io,"Review ",review.pin)
+    elseif length(args) >= 4 && args[1] in ("integrate","resume") && args[end-1] == "--expect"
+        name = args[2]
+        flags = args[3:end-2]
+        testing = args[1] == "integrate"
+        required = testing ? ["--test"] : String[]
+        isolated = flags == [required; "--isolated"]
+        isolated || flags == required || invalid(USAGE)
+        group = isolated ? session_context(name).session.members : feature_members(name)
+        if testing
+            integrate!(name,group;validate=test_candidates,expected=args[end])
+        else
+            resume!(name,group;expected=args[end])
+        end
+        println(io,"Completed ",name)
     elseif length(args) == 2 && args[1] == "resume"
         resume!(args[2])
         println(io, "Completed ", args[2])

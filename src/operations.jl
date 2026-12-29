@@ -163,9 +163,30 @@ function apply_group(file, data, members)
     return data
 end
 
-function start_group(name, members, mode, validate)
+function integration_pin(name, group, rows)
+    length(group) == length(rows) || invalid("Integration group changed")
+    io = IOBuffer()
+    for ((_,origin),r) in zip(group,rows)
+        for value in ("integration-v1",name,origin,r["root"],r["dev"],r["base"],
+                      r["branch"],r["tip"],r["previous"],r["previous_oid"])
+            print(io,ncodeunits(value),':',value)
+        end
+    end
+    return bytes2hex(sha256(take!(io)))
+end
+
+"""Preflight the ordered group against its origins without creating merge commits."""
+function integration_review(name, members=feature_members(name))
+    group = collect(members)
+    rows = prepare(name,group,"integrate")
+    return (;rows,pin=integration_pin(name,group,rows))
+end
+
+function start_group(name, members, mode, validate; expected=nothing)
     group = collect(members)
     rows = prepare(name, group, mode)
+    pin = mode == "integrate" ? integration_pin(name,group,rows) : nothing
+    isnothing(expected) || expected == pin || invalid("Integration plan changed")
     file = journal(first(group).first)
     return with_locks(group) do
         if isfile(file)
@@ -177,6 +198,7 @@ function start_group(name, members, mode, validate)
             validate(deepcopy(rows)) === true || invalid("Candidate qualification failed")
         end
         data = Dict{String,Any}("mode"=>mode, "name"=>String(name), "complete"=>false, "rows"=>rows)
+        isnothing(expected) || (data["review"] = pin)
         write_journal(file, data)
         return apply_group(file, data, group)
     end
@@ -186,16 +208,21 @@ end
 checkout!(name, members=feature_members(name)) = start_group(name, members, "checkout", nothing)
 
 """Merge a feature into unoccupied local integration branches after candidate validation."""
-integrate!(name, members=feature_members(name); validate) = start_group(name, members, "integrate", validate)
+integrate!(name, members=feature_members(name); validate, expected=nothing) = start_group(name, members, "integrate", validate; expected)
 
 """Resume an interrupted local operation only if its participants and expected refs still match."""
-function resume!(name, members=feature_members(name))
+function resume!(name, members=feature_members(name); expected=nothing)
     group = collect(members)
     isempty(group) && invalid("Empty group")
     return with_locks(group) do
         file = journal(first(group).first)
         data = TOML.parsefile(file)
         data["name"] == name || invalid("Different pending feature")
+        if haskey(data,"review") || !isnothing(expected)
+            data["mode"] == "integrate" && get(data,"review",nothing) == expected &&
+                expected == integration_pin(name,group,data["rows"]) ||
+                invalid("Expected the original integration review")
+        end
         data["complete"] && return data
         return apply_group(file, data, group)
     end
