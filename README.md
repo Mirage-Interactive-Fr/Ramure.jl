@@ -342,5 +342,9 @@ use the registry pin. Ramure checks the reviewed commits, versions, origins,
 membership and tag policy again after testing and before moving any branch.
 If the process stops after writing the publication journal, use
 `ramure resume publication navigation --expect PIN` with the original pin.
-This resumes the qualified commits and checks membership and origins.
+Inspect progress with `pending_publication("navigation"; root)`. The result
+lists the original rows, completed package names inferred from Git, the pin
+and the tag policy. A completed operation returns `nothing`. Resume reconstructs
+the reviewed versions and dependency order, rejects changed choices or tags,
+then checks the qualified commits and origins before advancing remaining refs.
 Each repository is updated separately, so a partially applied group is possible.

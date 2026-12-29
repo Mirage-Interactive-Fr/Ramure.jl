@@ -393,7 +393,39 @@ end
         @test Ramure.headref(game,"main") == before
         @test_throws ArgumentError publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows->true)
         set_release!(root,"nav","Game","2.0.0")
-        result = publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows -> length(rows)==2)
+        @test isnothing(pending_publication("nav";root))
+        # Hold a real Git lock only in the second disposable repository.
+        lockfile = joinpath(Ramure.common_dir(game),"refs","heads","main.lock")
+        write(lockfile,"busy")
+        try
+            @test_throws ProcessFailedException publish!("nav";root,tag_mode=mode,expected=reviewed,
+                validate=rows -> length(rows)==2)
+        finally
+            rm(lockfile)
+        end
+        done = Ramure.headref(libs,"main")
+        @test done == Ramure.headref(libs,"dev")
+        @test Ramure.headref(game,"main") == before
+        review = pending_publication("nav";root)
+        @test review.completed == ["Lib"]
+        @test review.pin == reviewed && review.tag_mode == mode
+        @test_throws ArgumentError resume_publication!("nav";root,expected="another review")
+        set_release!(root,"nav","Game","minor")
+        @test_throws ArgumentError resume_publication!("nav";root,expected=reviewed)
+        set_release!(root,"nav","Game","2.0.0")
+        file = Ramure.journal(first(feature_members("nav",root)).first)
+        data = Ramure.TOML.parsefile(file)
+        modified = deepcopy(data)
+        last(modified["rows"])["tag"] = "v9.0.0"
+        Ramure.write_journal(file,modified)
+        @test_throws ArgumentError resume_publication!("nav";root,expected=reviewed)
+        @test Ramure.headref(game,"main") == before
+        delete!(first(data["rows"]),"state")
+        Ramure.write_journal(file,data)
+        @test pending_publication("nav";root).completed == ["Lib"]
+        result = resume_publication!("nav";root,expected=reviewed)
+        @test Ramure.headref(libs,"main") == done
+        @test isnothing(pending_publication("nav";root))
         @test result["complete"] && result["pin"] == reviewed
         @test Ramure.git(game,"tag") == "v2.0.0"
         @test Ramure.git(libs,"tag") == (mode == :local ? "v0.5.3" : "")
