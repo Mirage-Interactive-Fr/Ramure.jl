@@ -256,3 +256,73 @@ function check_julia(root=pwd())
     isempty(problems) || invalid(join(problems, "\n"))
     return report
 end
+
+"""
+    create_target!(name; root=pwd(), extras=String[], expected=nothing)
+
+Create a Julia script and append its target to the owning project. Editors
+can supply the exact Project.toml text they displayed as `expected`.
+Return the absolute script path. No code is run or dependency installed.
+"""
+function create_target!(name::AbstractString; root=pwd(), extras=String[], expected=nothing)
+    occursin(r"\A[A-Za-z][A-Za-z0-9_-]{0,95}\z", name) &&
+        !occursin(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$"i, name) ||
+        invalid("Use a portable script name without an extension")
+    root = realpath(root)
+    file = joinpath(root, "Project.toml")
+    dir = joinpath(root, "scripts")
+    relative = "scripts/$name.jl"
+    path = joinpath(root, relative)
+    mkpidlock(file * ".ramure.lock"; wait=false) do
+        isfile(file) && !islink(file) || invalid("Expected a regular Project.toml")
+        original = read(file, String)
+        isnothing(expected) || expected == original || invalid("Project changed, refresh before saving")
+        project = read_project(root)
+        any(k -> lowercase(k) == lowercase(name), keys(project.targets)) &&
+            invalid("Target already exists: $name")
+        islink(dir) && invalid("Linked scripts directory")
+        if ispath(dir)
+            isdir(dir) || invalid("Expected a scripts directory")
+            any(f -> lowercase(f) == lowercase(basename(path)), readdir(dir)) &&
+                invalid("Script already exists: $relative")
+        end
+        data = TOML.parse(original)
+        row = Dict{String,Any}("script"=>relative, "extras"=>collect(extras))
+        target_extras(data, row)
+        cfg = get!(data, "ramure", Dict{String,Any}())
+        targets = get!(cfg, "targets", Dict{String,Any}())
+        targets[name] = row
+        addition = "[ramure.targets.$name]\n" * sprint(io -> TOML.print(io, row; sorted=true))
+        updated = original * "\n\n" * addition
+        TOML.parse(updated) == data || invalid("Cannot append target to this project layout")
+        body = "# Run with ramure run $name\nfunction main(args)\n    println(\"$name\")\nend\n\nmain(ARGS)\n"
+        mktemp(root) do staged, io
+            write(io, updated)
+            close(io)
+            chmod(staged, filemode(file) & 0o777)
+            created = !isdir(dir)
+            created && mkdir(dir)
+            try
+                mktemp(dir) do draft, stream
+                    write(stream, body)
+                    close(stream)
+                    islink(dir) && invalid("Scripts directory changed")
+                    hardlink(draft, path) # Exclusive creation even if a concurrent writer won.
+                    try
+                        !islink(file) && read(file, String) == original ||
+                            invalid("Project changed during creation")
+                        Base.Filesystem.rename(staged, file)
+                    catch
+                        !islink(path) && isfile(path) && samefile(path, draft) &&
+                            read(path, String) == body && rm(path)
+                        rethrow()
+                    end
+                end
+            catch
+                created && !islink(dir) && isdir(dir) && isempty(readdir(dir)) && rm(dir)
+                rethrow()
+            end
+        end
+        return path
+    end
+end
