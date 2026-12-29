@@ -268,8 +268,9 @@ checks the member's name, UUID and version against the application's
 dependencies and checks the members' dependencies against the release group.
 External development paths and revision overrides block publication.
 
-The integrated root needs a version. When the previous application workspace
-had neither a root version nor a UUID, exactly one stable `vX.Y.Z` tag
+The integrated root needs a version. If the previous application commit
+lacked a root Project.toml, or its workspace had neither a root version
+nor a UUID, exactly one stable `vX.Y.Z` tag
 on its publication commit supplies the baseline. A tag on another branch
 still counts towards the minimum next version.
 

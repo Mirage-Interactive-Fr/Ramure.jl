@@ -73,9 +73,13 @@ function check_version_floor(root, previous, proposed, report)
 end
 
 function version_at(root, oid; previous_application=false)
-    data = TOML.parse(git(root, "show", oid * ":Project.toml"))
+    # Only an absent file on the previous application commit permits bootstrap.
+    # A bad tree, unreadable blob or malformed document must still fail.
+    bootstrap = previous_application &&
+        isempty(git(root, "ls-tree", "--name-only", oid, "--", "Project.toml"))
+    data = bootstrap ? Dict{String,Any}() : TOML.parse(git(root, "show", oid * ":Project.toml"))
     if !haskey(data,"version")
-        previous_application && haskey(data,"workspace") && !haskey(data,"uuid") ||
+        previous_application && (bootstrap || haskey(data,"workspace")) && !haskey(data,"uuid") ||
             invalid("Missing version at $oid")
         tags = split(git(root,"tag","--points-at",oid,"--list","v*"), '\n'; keepempty=false)
         releases = filter(t -> occursin(r"^v[0-9]+\.[0-9]+\.[0-9]+$",t),tags)
