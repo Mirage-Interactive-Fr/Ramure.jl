@@ -7,6 +7,7 @@ end
 
 const USAGE = """
 ramure status [julia]
+ramure docs [PAGE]
 ramure new script NAME [EXTRA ...]
 ramure run [--session NAME] TARGET [ARGS ...]
 ramure status julia --session NAME
@@ -45,6 +46,16 @@ function cli(args, io)
         println(io, USAGE)
     elseif args == ["--version"]
         println(io, "ramure ", CLI_VERSION)
+    elseif first(args) == "docs" && length(args) <= 2
+        pages = documentation_pages()
+        if length(args) == 1
+            println(io,"Documentation ",first(pages).head)
+            foreach(p -> println(io,p.path,"  ",p.title),pages)
+        else
+            index = findfirst(p -> p.path == args[2],pages)
+            isnothing(index) && invalid("Unknown documentation page")
+            print(io,pages[index].source)
+        end
     elseif first(args) == "test" || (length(args) >= 2 && args[1:2] == ["plan","test"])
         return battery_cli(args, io)
     elseif length(args) >= 3 && args[1:2] == ["new", "script"]

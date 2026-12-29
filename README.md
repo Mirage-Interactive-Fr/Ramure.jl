@@ -488,3 +488,12 @@ Add `--committed` to both commands to explicitly exclude local edits.
 This runs trusted code with the caller's permissions. It does not sandbox tests.
 Dependencies resolve from the individual package environments. Local paths
 outside a snapshot require a separate workspace resolution.
+
+## Browse shared documentation
+
+Declare a repository named `Documentation` under `[ramure.repositories]`
+and include it in `[ramure.features.documentation].members`. Run `ramure docs`
+to list the committed Markdown pages under its `docs/src` directory and the
+exact revision. Use `ramure docs docs/src/index.md` to print a page.
+The reader checks the configured origin, reads regular Git blobs only and
+never evaluates Documenter code, triggers deployment or includes local edits.

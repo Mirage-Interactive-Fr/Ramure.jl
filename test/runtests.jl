@@ -992,3 +992,4 @@ end
     end
 end
 include("battery.jl")
+include("documentation.jl")
