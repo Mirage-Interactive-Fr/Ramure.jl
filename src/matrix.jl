@@ -179,12 +179,17 @@ function check_publication(row, origin, candidate)
     base, tip = row["base"], row["tip"]
     current = (headref(root, mainline), headref(root, dev))
     if !isempty(candidate) && current == (candidate,candidate)
+        git(root,"remote","get-url","origin") == origin || invalid("Origin changed at $root")
+        if row["tag_mode"] == "local"
+            git(root,"rev-parse","--verify","refs/tags/" * row["tag"]) == candidate ||
+                invalid("Release tag changed at $root")
+        end
         return true
     end
     current == (base,tip) || invalid("Stale release at $root")
     inspect_repo(root).dirty && invalid("Dirty checkout at $root")
     (occupied(root, mainline) || occupied(root, dev)) && invalid("Release lines occupied at $root")
-    verify_origin(root, origin, dev, tip, mainline, base)
+    verify_origin(root, origin, dev, tip, mainline, base; require_branch=true)
     isempty(git(root, "ls-remote", "--tags", "origin", row["tag"])) || invalid("Remote tag exists")
     isempty(git(root, "tag", "--list", row["tag"])) || invalid("Local tag exists")
     git(root, "merge-base", "--is-ancestor", base, tip)
@@ -197,7 +202,10 @@ function check_publication(row, origin, candidate)
     return false
 end
 
+publication_members(members) = [bytes2hex(sha256(path * "\0" * origin)) for (path,origin) in members]
+
 function apply_publication(data, file, members)
+    get(data,"members",nothing) == publication_members(members) || invalid("Publication membership changed")
     origins = Dict(members)
     items = data["rows"]
     for row in items
@@ -221,21 +229,51 @@ function apply_publication(data, file, members)
     return data
 end
 
+"""Bind a publication review to ordered commits, choices, origins and tag policy."""
+function release_pin(name, rows; root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mode=:registry)
+    origins = Dict(feature_members(name,root))
+    io = IOBuffer()
+    field(x) = print(io,ncodeunits(string(x)),":",x)
+    field("ramure-publication-v1")
+    field(name)
+    field(tag_mode)
+    for row in rows
+        field(origins[row.root])
+        for key in fieldnames(ReleaseRow)
+            key == :blockers && continue
+            field(getfield(row,key))
+        end
+        field(length(row.blockers))
+        foreach(field,row.blockers)
+    end
+    return bytes2hex(sha256(take!(io)))
+end
+
 """
-    publish!(name; validate, root=pwd(), tag_mode=:registry)
+    publish!(name; validate, root=pwd(), tag_mode=:registry, expected=nothing)
 
 Prepare immutable release commits, validate the entire group and advance
 local main and dev together per repository. The default defers tags to the
-registry. Use :local for standalone applications. No remote is modified.
+registry. Use :local for all tags or :product for application tags only.
+Pass a release_pin as expected to require the exact reviewed plan.
+No remote is modified.
 """
-function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mode=:registry)
-    tag_mode in (:registry,:local) || invalid("Unexpected tag mode")
+function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mode=:registry, expected=nothing)
+    tag_mode in (:registry,:local,:product) || invalid("Unexpected tag mode")
     members = feature_members(name,root)
     origins = Dict(members)
     plan = release_matrix(name; root)
     release_check(plan)
+    pin = release_pin(name,plan; root,tag_mode)
+    isnothing(expected) || expected == pin || invalid("Publication review is stale")
+    function recheck()
+        members == feature_members(name,root) || invalid("Publication membership changed")
+        release_pin(name,release_matrix(name; root); root,tag_mode) == pin ||
+            invalid("Publication plan changed during qualification")
+    end
+    mode(r) = tag_mode == :product ? (r.kind == :application ? :local : :registry) : tag_mode
     items = [Dict("root"=>r.root, "base"=>r.base, "tip"=>r.tip, "main"=>r.publication,
-                  "dev"=>r.integration, "tag"=>"v$(r.proposed)", "tag_mode"=>string(tag_mode))
+                  "dev"=>r.integration, "tag"=>"v$(r.proposed)", "tag_mode"=>string(mode(r)))
              for r in plan if r.action != "none"]
     for item in items
         check_publication(item, origins[item["root"]], "")
@@ -243,25 +281,31 @@ function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mo
     file = journal(first(members).first)
     return with_locks(members) do
         isfile(file) && !TOML.parsefile(file)["complete"] && invalid("Pending operation")
+        recheck()
         for r in items
             check_publication(r, origins[r["root"]], "")
             r["candidate"] = git(r["root"], "commit-tree", r["tip"] * "^{tree}", "-p",
                                  r["base"], "-p", r["tip"], "-m", "Release " * r["tag"])
         end
         validate(deepcopy(items)) === true || invalid("Publication qualification failed")
-        data = Dict{String,Any}("name"=>name, "mode"=>"publish", "complete"=>false, "rows"=>items)
-        write_journal(file,data)
-        return apply_publication(data,file,members)
+        return mkpidlock(release_file(root,name) * ".lock"; wait=false) do
+            recheck()
+            data = Dict{String,Any}("name"=>name, "mode"=>"publish", "complete"=>false,
+                                    "pin"=>pin, "members"=>publication_members(members), "rows"=>items)
+            write_journal(file,data)
+            return apply_publication(data,file,members)
+        end
     end
 end
 
 """Recheck and advance only outstanding local publications."""
-function resume_publication!(name; root=get(ENV,"RAMURE_WORKSPACE",pwd()))
+function resume_publication!(name; root=get(ENV,"RAMURE_WORKSPACE",pwd()), expected=nothing)
     members = feature_members(name,root)
     return with_locks(members) do
         file = journal(first(members).first)
         data = TOML.parsefile(file)
         data["mode"] == "publish" && data["name"] == name || invalid("Different pending operation")
+        isnothing(expected) || expected == data["pin"] || invalid("Different publication review")
         data["complete"] && return data
         return apply_publication(data,file,members)
     end

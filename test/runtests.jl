@@ -217,7 +217,7 @@ end
     end
 end
 
-@testset "mixed product and package releases" begin
+@testset "mixed product and package releases" for mode in (:local,:product)
     mktempdir() do root
         libs = repo(root, "Lib")
         game = repo(root, "Game"; app=true)
@@ -272,11 +272,31 @@ end
         @test release_check(release_matrix("nav"; root))
         @test_throws ArgumentError publish!("nav"; root, validate=rows -> false)
         @test isempty(Ramure.git(game,"tag"))
-        @test publish!("nav"; root, tag_mode=:local, validate=rows -> length(rows)==2)["complete"]
+        reviewed = release_pin("nav",release_matrix("nav";root);root,tag_mode=mode)
+        remote = game * ".git"
+        run(`git -C $remote branch -m main archived`)
+        @test_throws ArgumentError publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows->true)
+        run(`git -C $remote branch -m archived main`)
+        @test_throws ArgumentError publish!("nav";root,expected=reviewed,validate=rows->true)
+        before = Ramure.headref(game,"main")
+        @test_throws ArgumentError publish!("nav";root,tag_mode=mode,expected=reviewed,
+            validate=rows -> begin
+                set_release!(root,"nav","Game","none")
+                true
+            end)
+        @test Ramure.headref(game,"main") == before
+        @test_throws ArgumentError publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows->true)
+        set_release!(root,"nav","Game","2.0.0")
+        result = publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows -> length(rows)==2)
+        @test result["complete"] && result["pin"] == reviewed
         @test Ramure.git(game,"tag") == "v2.0.0"
-        @test Ramure.git(libs,"tag") == "v0.5.3"
+        @test Ramure.git(libs,"tag") == (mode == :local ? "v0.5.3" : "")
         @test Ramure.headref(libs,"main") == Ramure.headref(libs,"dev")
         @test resume_publication!("nav";root)["complete"]
+        withenv("RAMURE_WORKSPACE"=>root) do
+            @test_throws ArgumentError Ramure.cli(["resume","publication","nav","--expect","wrong"],IOBuffer())
+            @test Ramure.cli(["resume","publication","nav","--expect",reviewed],IOBuffer()) == 0
+        end
     end
 end
 

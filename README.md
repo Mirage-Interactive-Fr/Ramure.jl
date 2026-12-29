@@ -259,3 +259,13 @@ that resolves and tests all candidate packages together. Publication requires
 both release branches to be unoccupied. Updates are local. Registry tags are
 deferred to TagBot. For standalone products `publish!(name; validate,
 tag_mode=:local)` creates local tags as part of the per-repository transaction.
+
+For mixed groups, copy the product pin from `ramure release check navigation`
+and run `ramure publish navigation --test --product-tags --expect PIN`.
+This creates local tags only for applications. Without `--product-tags`
+use the registry pin. Ramure checks the reviewed commits, versions, origins,
+membership and tag policy again after testing and before moving any branch.
+If the process stops after writing the publication journal, use
+`ramure resume publication navigation --expect PIN` with the original pin.
+This resumes the qualified commits and checks membership and origins.
+Each repository is updated separately, so a partially applied group is possible.
