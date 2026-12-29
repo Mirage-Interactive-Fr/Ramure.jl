@@ -10,6 +10,7 @@ ramure status [julia]
 ramure new script NAME [EXTRA ...]
 ramure run [--session NAME] TARGET [ARGS ...]
 ramure status julia --session NAME
+ramure resolve --session NAME [--from PROJECT]
 ramure checkout NAME [--isolated] [--dry-run]
 ramure resume NAME
 ramure resume publication NAME --expect PIN
@@ -50,6 +51,9 @@ function cli(args, io)
         else
             run_target(args[2]; args=args[3:end])
         end
+    elseif length(args) in (3,5) && args[1:2] == ["resolve","--session"]
+        length(args) == 5 && args[4] != "--from" && invalid(USAGE)
+        println(io, resolve_session!(args[3]; from=length(args) == 5 ? args[5] : nothing))
     elseif length(args) == 4 && args[1:3] == ["status","julia","--session"]
         context = session_context(args[4])
         println(io, "Project ", context.root)

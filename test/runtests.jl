@@ -301,6 +301,39 @@ end
         withenv("RAMURE_SESSION_PARENT"=>parent, "RAMURE_WORKSPACE"=>root) do
             cd(root) do
                 @test session_context("example").root == realpath(dest)
+                before = read(joinpath(dest, "Project.toml"))
+                source = mkdir(joinpath(parent, "source"))
+                write(joinpath(source, "Project.toml"), "")
+                peer = mkdir(joinpath(source, "Peer"))
+                peerid = "daf172bc-20de-4040-835c-e5cd62c4c6ff"
+                write(joinpath(peer,"Project.toml"), "name='Peer'\nuuid='$peerid'\nversion='1.0.0'\n")
+                write(joinpath(mkdir(joinpath(peer,"src")), "Peer.jl"), "module Peer end")
+                seed = joinpath(source, "Manifest.toml")
+                write(seed, """
+                manifest_format = "2.0"
+                [[deps.Library]]
+                uuid = "$uuid"
+                path = "old-library"
+                [[deps.Peer]]
+                uuid = "$peerid"
+                path = "Peer"
+                """)
+                original_seed = read(seed)
+                write(seed, replace(String(copy(original_seed)), "deps.Peer"=>"deps.Other"))
+                @test_throws "identity changed" resolve_session!("example"; from=source)
+                @test !isfile(joinpath(session.directory, "Project.toml"))
+                write(seed, original_seed)
+                @test Ramure.cli(["resolve","--session","example","--from",source], IOBuffer()) == 0
+                lockfile = joinpath(session.directory, "Manifest.toml")
+                @test julia_status(dest).manifest == lockfile
+                locked = Ramure.identities(Ramure.manifest_data(lockfile))
+                @test locked[peerid][3] == realpath(peer)
+                @test locked[uuid][3] == realpath(dest)
+                @test read(seed) == original_seed
+                @test read(joinpath(dest, "Project.toml")) == before
+                @test_throws "already exists" resolve_session!("example")
+                rm(lockfile)
+                rm(joinpath(session.directory, "Project.toml"))
                 io = IOBuffer()
                 @test Ramure.cli(["status","julia","--session","example"],io) == 0
                 @test occursin(uuid * " " * realpath(dest),String(take!(io)))
