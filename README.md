@@ -239,6 +239,18 @@ prepared project version. Blockers include dependency UUID disagreement,
 missing or incompatible bounds among members, tags and development paths.
 A proposal never rewrites another package's compatibility entries.
 
+An interactive client can pass the displayed rows back to Ramure. The
+following edit fails if another client changed the matrix while it was
+open. Refresh the display before asking the user to retry.
+
+```julia
+rows = release_matrix("navigation"; root)
+set_release!(root, "navigation", "Game", "2.0.0"; expected=rows)
+```
+
+The lock serializes edits to the choices for this feature. Git operations
+remain independent. Publication checks the branch tips again.
+
 `ramure integrate navigation --test` and `ramure publish navigation --test`
 execute project tests in disposable clones of the candidate commits. Use
 only on trusted code. The built-in tests run each package separately. For

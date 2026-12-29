@@ -32,17 +32,44 @@ function release_choices(root, name)
     return merge(declared, isfile(file) ? TOML.parsefile(file) : Dict{String,Any}())
 end
 
-"""Save one local release choice under Git metadata. No project files are edited."""
-function set_release!(root, name, package, choice)
+release_snapshot(rows) = [(r.root,r.name,r.kind,r.integration,r.publication,r.base,r.tip,
+    r.previous,r.prepared,r.proposed,r.action,copy(r.blockers)) for r in rows]
+
+"""
+    set_release!(root, name, package, choice; expected=nothing)
+
+Save one choice under Git metadata. Pass the rows returned by `release_matrix`
+as `expected` to reject a stale edit under the choices lock. Git references
+can still change independently and are checked again at publication.
+"""
+function set_release!(root, name, package, choice; expected=nothing)
     members = feature_members(name, root)
     any(m -> read_project(m.first).name == package, members) || invalid("Unknown deliverable: $package")
     file = release_file(root, name)
     mkpidlock(file * ".lock"; wait=false) do
+        if expected !== nothing
+            release_snapshot(expected) == release_snapshot(release_matrix(name; root)) ||
+                invalid("Release plan changed. Refresh before editing.")
+        end
+        action = selection(choice)
+        if isdigit(first(action))
+            rows = release_matrix(name; root, choices=Dict(package=>action))
+            row = only(filter(r -> r.name == package, rows))
+            check_version_floor(row.root, row.previous, row.proposed, invalid)
+        end
         settings = isfile(file) ? TOML.parsefile(file) : Dict{String,Any}()
-        settings[package] = selection(choice)
+        settings[package] = action
         write_journal(file, settings)
     end
     return file
+end
+
+function check_version_floor(root, previous, proposed, report)
+    proposed > previous || report("Version must increase beyond $previous")
+    for tag in split(git(root, "tag", "--list", "v*"), '\n'; keepempty=false)
+        v = tryparse(VersionNumber, tag[2:end])
+        isnothing(v) || proposed > v || report("Version does not exceed $tag")
+    end
 end
 
 function version_at(root, oid)
@@ -74,12 +101,8 @@ function matrix_row(root, choices)
     blockers = String[]
     if action != "none"
         base == tip && push!(blockers, "No integrated work")
-        proposed > previous || push!(blockers, "Version must increase")
+        check_version_floor(root, previous, proposed, message -> push!(blockers, message))
         proposed == prepared || push!(blockers, "Prepare version $proposed on $dev (currently $prepared)")
-        for tag in split(git(root, "tag", "--list", "v*"), '\n'; keepempty=false)
-            v = tryparse(VersionNumber, tag[2:end])
-            isnothing(v) || proposed > v || push!(blockers, "Version does not exceed $tag")
-        end
         for (dep, source) in table(new, "sources")
             (haskey(source,"path") || haskey(source,"rev")) &&
                 push!(blockers, "Development source for $dep")
