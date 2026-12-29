@@ -538,6 +538,27 @@ end
     end
 end
 
+@testset "Workspace checks before the initial commit" begin
+    mktempdir() do root
+        run(`git init -q $root`)
+        member = mkdir(joinpath(root,"Member"))
+        write(joinpath(root,"Project.toml"),"[workspace]\nprojects=['Member']\n")
+        write(joinpath(member,"Project.toml"),"[deps]\n")
+        for dir in (root,member)
+            cd(dir) do
+                @test Ramure.cli(["check"],IOBuffer()) == 0
+                @test Ramure.cli(["status","julia"],IOBuffer()) == 0
+                @test_throws "Instantiate the Julia workspace" Ramure.cli(["check","--ci"],IOBuffer())
+            end
+        end
+        @test !isfile(joinpath(root,"Manifest.toml"))
+        run(Ramure.julia_command(root,["-e","using Pkg; Pkg.instantiate(;allow_autoprecomp=false)"]))
+        for dir in (root,member)
+            @test !isnothing(check_julia(dir).manifest)
+        end
+    end
+end
+
 @testset "CI checks the active lock without running Pkg" begin
     mktempdir() do root
         dir = repo(root, "Consumer")

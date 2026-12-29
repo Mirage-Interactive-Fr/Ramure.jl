@@ -184,9 +184,7 @@ function prepare_target!(scratch::AbstractString, name; root=pwd(), session=noth
     row = data["ramure"]["targets"][name]
     extra = target_extras(data, row)
     file = Base.project_file_manifest_path(project)
-    if isnothing(file) && (haskey(data, "workspace") || !isnothing(Base.base_project(project)))
-        invalid("Instantiate the Julia workspace before preparing targets")
-    end
+    require_workspace_lock(project, data, file)
     primary = isnothing(file) ? materialize(joinpath(scratch, "base"), target_project(p.root, data, String[], selected), nothing, selected) :
               manifest_data(file)
     for rows in values(table(primary, "deps")), dep in rows
@@ -288,11 +286,19 @@ function check_locked_dependencies!(problems, project, entries, owner)
     end
 end
 
+function require_workspace_lock(project, data, file)
+    if isnothing(file) && (haskey(data, "workspace") || !isnothing(Base.base_project(project)))
+        invalid("Instantiate the Julia workspace before preparing targets or running CI")
+    end
+end
+
 """Reject stale paths, missing dependencies, incompatible versions and source redirects in CI."""
 function check_julia(root=pwd())
     report = julia_status(root)
+    project = joinpath(realpath(root), "Project.toml")
+    data = TOML.parsefile(project)
+    require_workspace_lock(project, data, report.manifest)
     isnothing(report.manifest) && return report
-    data = TOML.parsefile(joinpath(root, "Project.toml"))
     sources = table(data, "sources")
     problems = String[]
     entries = Dict(row.uuid => row for row in report.entries)
