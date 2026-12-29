@@ -379,6 +379,7 @@ function apply_publication(data, file, members)
     for row in items
         check_publication(row, origins[row["root"]], row["candidate"])
     end
+    mark_participants(file, members)
     for row in items
         root = row["root"]
         next = row["candidate"]
@@ -398,9 +399,7 @@ function apply_publication(data, file, members)
         check_publication(row, origins[row["root"]], row["candidate"]) ||
             invalid("Release changed before completion at " * row["root"])
     end
-    data["complete"] = true
-    write_journal(file, data)
-    return data
+    return finish_group(file, data, members)
 end
 
 """Bind a publication review to ordered commits, choices, origins and tag policy."""
@@ -524,8 +523,8 @@ end
 """Recheck and advance only outstanding local publications."""
 function resume_publication!(name; root=get(ENV,"RAMURE_WORKSPACE",pwd()), expected=nothing)
     members = feature_members(name,root)
-    return with_locks(members) do
-        file = journal(first(members).first)
+    file = journal(first(members).first)
+    return with_locks(members; recovering=file) do
         data = TOML.parsefile(file)
         data["mode"] == "publish" && data["name"] == name || invalid("Different pending operation")
         isnothing(expected) || expected == data["pin"] || invalid("Different publication review")

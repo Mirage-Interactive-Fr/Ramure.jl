@@ -192,6 +192,10 @@ can still change a repository after it has been checked. If interrupted, inspect
 with the same workspace. Ramure recognizes a candidate already applied even
 if the process stopped before recording it. A changed head or dirty worktree
 blocks replay. The first member's common Git directory holds the journal.
+During local updates, other members keep a temporary `ramure-participant.toml`
+in their common Git directories. It points to the group journal, so changing
+the order or selecting a subset cannot bypass an unfinished operation.
+Resume with the original group before starting overlapping work.
 After a hard crash inspect any remaining ramure.lock and its owner before
 manual recovery. No rollback or force update is attempted.
 

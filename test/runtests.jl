@@ -190,7 +190,13 @@ end
             @test_throws "Dirty checkout" checkout!("nav",group)
             @test !operation_status(x)["complete"]
         end
+        marker = Ramure.participant_file(Ramure.common_dir(y))
+        @test Ramure.TOML.parsefile(marker)["journal"] == Ramure.journal(x)
+        @test_throws "Pending group operation" checkout!("other",reverse(group))
+        @test_throws "Pending group operation" checkout!("other",group[2:2])
+        @test inspect_repo(y).branch == "feature/nav"
         @test resume!("nav",group)["complete"]
+        @test !ispath(marker)
         @test checkout!("nav", group)["complete"]
         @test inspect_repo(z).branch == "dev"
         @test checkout!("nav", group)["complete"]
@@ -224,7 +230,9 @@ end
             @test_throws "Dirty checkout" resume!("nav",group;expected=review.pin)
             @test !operation_status(x)["complete"]
         end
+        @test_throws "Pending group operation" Ramure.with_locks(Returns(true),group[2:2])
         @test resume!("nav", group;expected=review.pin)["complete"]
+        @test !ispath(marker)
         @test operation_status(x)["complete"]
         for (i,p) in enumerate([x,y])
             @test Ramure.headref(p,"dev") == rows[i]["candidate"]
@@ -542,6 +550,8 @@ end
         @test Ramure.headref(game,"main") == before
         review = pending_publication("nav";root)
         @test review.completed == ["Lib"]
+        other = last(feature_members("nav",root))
+        @test_throws "Pending group operation" Ramure.with_locks(Returns(true),[other])
         @test review.pin == reviewed && review.tag_mode == mode
         @test_throws ArgumentError resume_publication!("nav";root,expected="another review")
         set_release!(root,"nav","Game","minor")
@@ -562,6 +572,7 @@ end
             @test !Ramure.TOML.parsefile(file)["complete"]
         end
         result = resume_publication!("nav";root,expected=reviewed)
+        @test !ispath(Ramure.participant_file(Ramure.common_dir(first(other))))
         @test Ramure.headref(libs,"main") == done
         @test isnothing(pending_publication("nav";root))
         @test result["complete"] && result["pin"] == reviewed
