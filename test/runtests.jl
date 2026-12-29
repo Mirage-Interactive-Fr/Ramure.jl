@@ -49,6 +49,32 @@ function repo(root, name; app=false)
     return dir
 end
 
+@testset "Candidate tests import the other unregistered candidate" begin
+    mktempdir() do root
+        rows = Dict{String,String}[]
+        id = "80ca112e-dd08-461a-9446-401df516dc16"
+        for (i,name) in enumerate(("Copper","Wire"))
+            p = repo(root,name)
+            body = i == 1 ? "value()=41" : "import Copper; value()=Copper.value()+1"
+            uuid = i == 1 ? id : "09da3a49-c1ca-4fdc-b20c-5d11f826608e"
+            write(joinpath(p,"Project.toml"), "name='$name'\nuuid='$uuid'\nversion='1.1.0'\n" *
+                (i == 1 ? "" : "[deps]\nCopper='$id'\n[compat]\nCopper='1.1'\n"))
+            write(joinpath(mkdir(joinpath(p,"src")),name*".jl"),"module $name; $body; end")
+            check = i == 1 ? "" : "@assert realpath(pkgdir(Wire.Copper)) == realpath(joinpath(@__DIR__,\"..\",\"..\",\"1\"))"
+            write(joinpath(mkdir(joinpath(p,"test")),"runtests.jl"),
+                "using $name; @assert $name.value() == $(40+i); $check")
+            run(`git -C $p add .`)
+            run(`git -C $p commit -qm candidate`)
+            push!(rows,Dict("root"=>p,"candidate"=>inspect_repo(p).head))
+        end
+        write(joinpath(root,"Copper","src","Copper.jl"),"error(\"live checkout\")")
+        @test Ramure.test_candidates(rows)
+        @test !isfile(joinpath(root,"Wire","Manifest.toml"))
+        @test inspect_repo(first(rows)["root"]).dirty
+        @test !inspect_repo(last(rows)["root"]).dirty
+    end
+end
+
 @testset "version policy" begin
     @test next_version(v"0.4.2", :feature) == v"0.4.3"
     @test next_version(v"0.4.2", :breaking) == v"0.5"

@@ -228,6 +228,41 @@ function resume!(name, members=feature_members(name); expected=nothing)
     end
 end
 
+# Resolve the exact candidate trees together. Only the disposable parent
+# project receives path sources, so no developer project is rewritten.
+function test_package_group(directory, paths)
+    names = String[]
+    deps, sources = Dict{String,String}(), Dict{String,Dict{String,String}}()
+    for path in paths
+        project = TOML.parsefile(joinpath(path, "Project.toml"))
+        name, id = field(project, "name", ""), field(project, "uuid", "")
+        haskey(deps,name) && invalid("Duplicate candidate name: $name")
+        id in values(deps) && invalid("Repeated candidate UUID: $id")
+        push!(names,name)
+        deps[name] = id
+        sources[name] = Dict("path"=>path)
+    end
+    open(joinpath(directory, "Project.toml"), "w") do io
+        TOML.print(io, Dict("deps"=>deps, "sources"=>sources); sorted=true)
+    end
+    code = raw"""
+    using Pkg, TOML
+    Pkg.resolve()
+    project = TOML.parsefile(Base.active_project())
+    resolved = Pkg.dependencies()
+    for name in ARGS
+        dep = resolved[Base.UUID(project["deps"][name])]
+        expected = project["sources"][name]["path"]
+        dep.is_tracking_path && realpath(dep.source) == realpath(expected) ||
+            error("Wrong candidate source for $name")
+    end
+    Pkg.test(ARGS; allow_reresolve=false)
+    """
+    cmd = julia_command(directory, ["-e",code,"--",names...])
+    run(Cmd(addenv(cmd,"RAMURE_WORKSPACE"=>nothing); dir=directory))
+    return true
+end
+
 # Use fresh worktrees instead of git archive: export-ignore and export-subst
 # attributes must not change the tree under test. Never remove a user checkout.
 function test_candidates(rows)
@@ -243,6 +278,7 @@ function test_candidates(rows)
             inspect_repo(path).head == row["candidate"] || invalid("Unexpected candidate")
             push!(paths, path)
         end
+        length(paths) > 1 && return test_package_group(directory,paths)
         for path in paths
             cmd = julia_command(path, ["-e", "using Pkg; Pkg.test()"])
             run(Cmd(addenv(cmd,"RAMURE_WORKSPACE"=>nothing); dir=path))
