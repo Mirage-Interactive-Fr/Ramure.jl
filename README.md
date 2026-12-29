@@ -239,6 +239,17 @@ prepared project version. Blockers include dependency UUID disagreement,
 missing or incompatible bounds among members, tags and development paths.
 A proposal never rewrites another package's compatibility entries.
 
+An application can include packages from its Julia `[workspace]`. A local
+source must point to a declared member committed in the same tree. Ramure
+checks the member's name, UUID and version against the application's
+dependencies and checks the members' dependencies against the release group.
+External development paths and revision overrides block publication.
+
+The integrated root needs a version. When the previous application workspace
+had neither a root version nor a UUID, exactly one stable `vX.Y.Z` tag
+on its publication commit supplies the baseline. A tag on another branch
+still counts towards the minimum next version.
+
 An interactive client can pass the displayed rows back to Ramure. The
 following edit fails if another client changed the matrix while it was
 open. Refresh the display before asking the user to retry.
