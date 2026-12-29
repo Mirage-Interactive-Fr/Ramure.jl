@@ -1,5 +1,16 @@
 using Ramure, Test
 
+@testset "CLI reports the package version independently of the current project" begin
+    mktempdir() do dir
+        write(joinpath(dir, "Project.toml"), "version = \"99.1.0\"\n")
+        cd(dir) do
+            output = IOBuffer()
+            @test Ramure.cli(["--version"],output) == 0
+            @test String(take!(output)) == "ramure $(Base.pkgversion(Ramure))\n"
+        end
+    end
+end
+
 @testset "Child diagnostics omit process environments and command arguments" begin
     cmd = `$(Base.julia_cmd()) --startup-file=no -e "exit(7)" -- private-argument`
     err = try
@@ -509,6 +520,32 @@ end
         @test_throws ArgumentError ci()
         write(path,metadata)
         @test ci() == 0
+        write(file,"manifest_format = '2.0'\n")
+        @test_throws ArgumentError ci()
+        write(project,text * "[weakdeps]\nLocal='$id'\n")
+        @test ci() == 0
+        write(project,text)
+        write(file,replace(lock,"deps.Local"=>"deps.Other"))
+        @test_throws ArgumentError ci()
+        write(file,lock * "[[deps.Other]]\nuuid='$id'\n")
+        @test_throws ArgumentError ci()
+        write(file,lock)
+        write(project,text * "[compat]\nLocal='1.1'\n")
+        @test_throws ArgumentError ci()
+        write(project,text * "[compat]\nLocal='0.5, 1'\n")
+        @test ci() == 0
+        extra = "fc2ae25c-540a-42fd-9dc1-ae8a7ae58221"
+        write(path,metadata * "[deps]\nHelper='$extra'\n")
+        @test_throws ArgumentError ci()
+        write(path,metadata * "[weakdeps]\nHelper='$extra'\n[compat]\nHelper='1'\n")
+        @test ci() == 0
+        helper = "[[deps.Helper]]\nuuid='$extra'\nversion='2.0.0'\n"
+        write(file,lock * helper)
+        @test_throws ArgumentError ci()
+        write(file,lock * replace(helper,"2.0.0"=>"1.3.0"))
+        @test ci() == 0
+        write(path,metadata)
+        write(file,lock)
         write(project,text * "[sources.Local]\nurl=\"https://example.invalid/local\"\n")
         @test_throws ArgumentError ci()
         write(project,text * "[sources.Local]\npath=\".\"\n")
