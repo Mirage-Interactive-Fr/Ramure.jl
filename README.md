@@ -200,6 +200,13 @@ version. To inspect the environment without starting the target script, use
 `with_target("test") do dir, path` with a callback that consumes the paths
 before returning.
 
+An editor can call `prepare_target!(scratch, "test"; root)` from a separate
+Julia process. Pass a new private empty directory. The result gives
+`environment` (the `target` subdirectory) and `script` (the original file).
+Start Julia with that environment only after preparation succeeds. Keep the
+directory until the script exits and remove it on success, error or cancellation.
+Ramure refuses to reuse a populated directory.
+
 ## Isolated sessions
 
 Use `ramure checkout navigation --isolated` to leave the usual directories in

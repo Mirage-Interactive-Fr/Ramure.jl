@@ -186,6 +186,15 @@ end
         @test Date(2026,1,1) isa Date
         """)
         @test isnothing(run_target("demo"; root, args=["some text"]))
+        mktempdir() do scratch
+            target = prepare_target!(scratch, "demo"; root)
+            @test target.environment == joinpath(realpath(scratch), "target")
+            @test target.script == realpath(joinpath(root, "demo.jl"))
+            @test haskey(Ramure.TOML.parsefile(joinpath(target.environment, "Project.toml"))["deps"], "Test")
+            @test isfile(joinpath(target.environment, "Manifest.toml"))
+            @test_throws ArgumentError prepare_target!(scratch, "demo"; root)
+            @test isfile(joinpath(target.environment, "Manifest.toml"))
+        end
         @test read(project, String) == text
         @test sort(readdir(root)) == ["Project.toml", "demo.jl"]
         write(project, replace(text, "[\"Test\"]"=>"[\"Absent\"]"))
