@@ -227,6 +227,22 @@ the selected member paths, including packages from nested Julia workspaces.
 A shared dependency resolving to a different source or version prevents
 launch. Use a new Julia process when switching sessions.
 
+If a reviewed local integration branch is ahead of its remote, the Julia API
+can open an isolated worktree at that exact local commit. Supply both full
+commit IDs from your review. Use the same values for preview and execution.
+
+```julia
+members = [directory => origin]
+pins = Dict(origin => (reviewed_remote_commit => reviewed_local_commit))
+rows = open_session!("navigation", members; reviewed_bases=pins, dry_run=true)
+session = open_session!("navigation", members; reviewed_bases=pins)
+```
+
+The live remote, tracking ref and local branch must match the review, and
+the local commit must descend from the remote commit. This operation never
+publishes the local commits. Synchronize the integration branch before
+integrating any feature.
+
 ## Release matrix
 
 The development branch also accepts workspace-based release plans. Choices
