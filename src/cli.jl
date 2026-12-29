@@ -23,7 +23,7 @@ ramure release check FEATURE
 ramure plan integrate NAME [--isolated]
 ramure integrate NAME --test [--isolated] --expect PIN
 ramure resume NAME [--isolated] --expect PIN
-ramure publish NAME --test [--product-tags] [--expect PIN]
+ramure publish NAME --test [--product-tags|--all-tags] [--expect PIN]
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
 
 CHANGE is fix, feature, breaking, patch, minor, major or X.Y.Z.
@@ -154,10 +154,12 @@ function cli(args, io)
         end
     elseif length(args) >= 3 && args[3] == "--test" && first(args) == "publish"
         flags = args[4:end]
-        product = !isempty(flags) && first(flags) == "--product-tags"
-        product && popfirst!(flags)
+        mode = if !isempty(flags) && first(flags) in ("--product-tags","--all-tags")
+            popfirst!(flags) == "--all-tags" ? :local : :product
+        else
+            :registry
+        end
         isempty(flags) || (length(flags)==2 && first(flags)=="--expect") || invalid(USAGE)
-        mode = product ? :product : :registry
         expected = isempty(flags) ? release_pin(args[2],release_matrix(args[2]);tag_mode=mode) : last(flags)
         println(io, "Publication pin ", expected)
         flush(io)
@@ -172,6 +174,9 @@ function cli(args, io)
         rows = release_matrix(args[3])
         for row in rows
             println(io, row.name, " ", row.previous, " -> ", row.proposed, " ", row.action)
+            for tag in member_tags(row)
+                println(io,"  --all-tags: ",tag)
+            end
             for msg in row.blockers
                 println(io, "  ! ", msg)
             end
@@ -179,6 +184,7 @@ function cli(args, io)
         first(args) == "release" && release_check(rows)
         println(io, "registry pin ", release_pin(args[3],rows))
         println(io, "product pin ", release_pin(args[3],rows; tag_mode=:product))
+        println(io, "all-tags pin ", release_pin(args[3],rows; tag_mode=:local))
     elseif length(args) >= 2 && args[1:2] == ["plan", "publish"]
         pairs = Pair{String,Union{String,Symbol}}[]
         for (dir, change) in arguments(args, 3)

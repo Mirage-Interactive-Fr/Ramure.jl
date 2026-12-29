@@ -379,9 +379,32 @@ tag_mode=:local)` creates local tags as part of the per-repository transaction.
 
 For mixed groups, copy the product pin from `ramure release check navigation`
 and run `ramure publish navigation --test --product-tags --expect PIN`.
-This creates local tags only for applications. Without `--product-tags`
-use the registry pin. Ramure checks the reviewed commits, versions, origins,
+This creates local tags only for applications. If your registry expects
+maintainers to tag packages themselves, use the `all-tags` pin with
+`ramure publish navigation --test --all-tags --expect PIN`. This creates
+one root version tag per changed repository and the explicitly declared workspace tags below. Without either flag use the registry
+pin and leave tag creation to the registry workflow. Ramure checks remote
+version tags before publication and again before sending pending updates. Ramure checks the reviewed commits, versions, origins,
 membership and tag policy again after testing and before moving any branch.
+For a separately registered package inside a workspace, declare the member
+directory and its tag prefix in the root Project.toml. The directory must
+appear in `[workspace].projects`. For example, with `--all-tags` this makes
+`runtime-v1.1.1` and the root tag point to the same release commit when
+the version in `runtime/Project.toml` advances to 1.1.1.
+
+```toml
+[workspace]
+projects = ["runtime"]
+
+[ramure.member_tags]
+runtime = "runtime-v"
+```
+
+Ramure reads member versions from committed files. A changed member tree
+requires a version increase. Unchanged members receive no tag. Prefixes
+must be unique and end in `-v`. Review the extra tags before publishing.
+They share the root's Git transaction and are omitted in the other modes.
+
 If the process stops after writing the publication journal, use
 `ramure resume publication navigation --expect PIN` with the original pin.
 Inspect progress with `pending_publication("navigation"; root)`. The result
