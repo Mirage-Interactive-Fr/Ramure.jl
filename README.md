@@ -24,6 +24,19 @@ With Julia's app directory on your PATH, type `ramure --help`. To try the
 checkout without installing a shim, run `julia --project=. -m Ramure --help`.
 For the library, use `Pkg.add(url="https://github.com/Mirage-Interactive-Fr/Ramure.jl")`.
 
+### Standalone archives
+
+The Binaries workflow builds Linux and macOS archives for x86-64 and
+ARM64, plus Windows x86-64. Verify the archive against `SHA256SUMS`
+before unpacking it. Keep the bundle together and add its `bin` directory
+to PATH. Git and a compatible Julia installation are needed for development.
+
+A successful TagBot run selects a release published during that run.
+If several versions were released together, dispatch Binaries once for
+each tag. To recover an interrupted upload, rerun the failed publish job
+while the original build artifacts are available (three days). Existing
+files must match. A complete release is verified and left untouched.
+
 ## Inspect a project
 
 Run these commands from a project root.
