@@ -52,4 +52,4 @@ jobs:
           Pkg.activate(; temp=true)
           Pkg.develop(path=pwd())
           Pkg.add("PkgTemplates")
-          include("test/pkgtemplates.jl")
+          include(joinpath(pwd(), "test", "pkgtemplates.jl"))
