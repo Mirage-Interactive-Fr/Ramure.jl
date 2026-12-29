@@ -64,9 +64,10 @@ function set_release!(root, name, package, choice; expected=nothing)
     return file
 end
 
-function check_version_floor(root, previous, proposed, report)
+function check_version_floor(root, previous, proposed, report; applied_tag=nothing)
     proposed > previous || report("Version must increase beyond $previous")
     for tag in split(git(root, "tag", "--list", "v*"), '\n'; keepempty=false)
+        tag == applied_tag && continue
         v = tryparse(VersionNumber, tag[2:end])
         isnothing(v) || proposed > v || report("Version does not exceed $tag")
     end
@@ -130,12 +131,19 @@ function internal_source(docs, directory, data, dep, source)
     return id isa String && get(member,"name",nothing)==dep && get(member,"uuid",nothing)==id
 end
 
-function matrix_row(root, choices)
+function matrix_row(root, choices, recovery=nothing)
     project = read_project(root)
     dev, mainline = project.integration, project.publication
     check_branch(root, dev)
     check_branch(root, mainline)
     base, tip = headref(root, mainline), headref(root, dev)
+    applied_tag = nothing
+    if recovery !== nothing
+        if base == tip == recovery["candidate"] && recovery["tag_mode"] == "local"
+            applied_tag = recovery["tag"]
+        end
+        base, tip = recovery["base"], recovery["tip"]
+    end
     git(root, "merge-base", "--is-ancestor", base, tip)
     old, previous = version_at(root, base; previous_application=project.kind == :application)
     new, prepared = version_at(root, tip)
@@ -154,7 +162,7 @@ function matrix_row(root, choices)
     blockers = String[]
     if action != "none"
         base == tip && push!(blockers, "No integrated work")
-        check_version_floor(root, previous, proposed, message -> push!(blockers, message))
+        check_version_floor(root, previous, proposed, message -> push!(blockers, message); applied_tag)
         proposed == prepared || push!(blockers, "Prepare version $proposed on $dev (currently $prepared)")
     end
     return ReleaseRow(root, project.name, project.kind, dev, mainline, base, tip, previous, prepared,
@@ -169,12 +177,16 @@ versions already prepared on the integration line. Choices are keyed by Julia
 package name. Check all rows for blockers before approving the group.
 """
 function release_matrix(name; root=get(ENV,"RAMURE_WORKSPACE",pwd()), choices=Dict())
+    return reviewed_matrix(name, root, choices, Dict())
+end
+
+function reviewed_matrix(name, root, choices, recovery)
     members = feature_members(name, root)
     settings = merge(release_choices(root, name), choices)
     rows = ReleaseRow[]
     metadata = Dict{String,Any}()
     for (dir, _) in members
-        row, data = matrix_row(dir, settings)
+        row, data = matrix_row(dir, settings, get(recovery,dir,nothing))
         haskey(metadata, row.name) && invalid("Duplicate deliverable $(row.name)")
         metadata[row.name] = data
         push!(rows, row)
@@ -262,6 +274,12 @@ function check_publication(row, origin, candidate)
     check_branch(root, dev)
     base, tip = row["base"], row["tip"]
     current = (headref(root, mainline), headref(root, dev))
+    if !isempty(candidate)
+        git(root, "show", "-s", "--format=%P", candidate) == "$base $tip" ||
+            invalid("Bad release parents")
+        git(root,"rev-parse","$candidate^{tree}") == git(root,"rev-parse","$tip^{tree}") ||
+            invalid("Bad release tree")
+    end
     if !isempty(candidate) && current == (candidate,candidate)
         git(root,"remote","get-url","origin") == origin || invalid("Origin changed at $root")
         if row["tag_mode"] == "local"
@@ -277,12 +295,6 @@ function check_publication(row, origin, candidate)
     isempty(git(root, "ls-remote", "--tags", "origin", row["tag"])) || invalid("Remote tag exists")
     isempty(git(root, "tag", "--list", row["tag"])) || invalid("Local tag exists")
     git(root, "merge-base", "--is-ancestor", base, tip)
-    if !isempty(candidate)
-        git(root, "show", "-s", "--format=%P", candidate) == "$base $tip" ||
-            invalid("Bad release parents")
-        git(root,"rev-parse","$candidate^{tree}") == git(root,"rev-parse","$tip^{tree}") ||
-            invalid("Bad release tree")
-    end
     return false
 end
 
@@ -355,7 +367,7 @@ function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mo
         release_pin(name,release_matrix(name; root); root,tag_mode) == pin ||
             invalid("Publication plan changed during qualification")
     end
-    mode(r) = tag_mode == :product ? (r.kind == :application ? :local : :registry) : tag_mode
+    mode(r) = publication_tag_mode(r,tag_mode)
     items = [Dict("root"=>r.root, "base"=>r.base, "tip"=>r.tip, "main"=>r.publication,
                   "dev"=>r.integration, "tag"=>"v$(r.proposed)", "tag_mode"=>string(mode(r)))
              for r in plan if r.action != "none"]
@@ -382,6 +394,52 @@ function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mo
     end
 end
 
+publication_tag_mode(row,mode) = mode == :product ? (row.kind == :application ? :local : :registry) : mode
+
+# Rebuild the approved matrix from the original commits. A crash can occur
+# after update-ref but before the corresponding journal state is flushed.
+function recovery_review(name, root, members, data)
+    data["members"] == publication_members(members) || invalid("Publication membership changed")
+    items = data["rows"]
+    originals = Dict(item["root"]=>item for item in items)
+    length(originals) == length(items) || invalid("Duplicate publication entry")
+    for item in items, key in ("base","tip","candidate")
+        occursin(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\z",item[key]) || invalid("Invalid publication commit")
+    end
+    rows = reviewed_matrix(name,root,Dict(),originals)
+    release_check(rows)
+    modes = filter(m -> release_pin(name,rows;root,tag_mode=m) == data["pin"], (:product,:registry,:local))
+    length(modes) == 1 || invalid("Publication review changed")
+    mode = only(modes)
+    selected = filter(r -> r.action != "none",rows)
+    length(selected) == length(items) || invalid("Publication scope changed")
+    completed = String[]
+    for (r,item) in zip(selected,items)
+        (item["root"],item["dev"],item["main"],item["tag"],item["tag_mode"]) ==
+            (r.root,r.integration,r.publication,"v$(r.proposed)",string(publication_tag_mode(r,mode))) ||
+            invalid("Publication entry changed")
+        candidate = item["candidate"]
+        current = (headref(r.root,r.publication),headref(r.root,r.integration))
+        if current == (candidate,candidate)
+            push!(completed,r.name)
+        elseif current != (r.base,r.tip)
+            invalid("Stale release at $(r.root)")
+        end
+    end
+    return (; rows, completed, pin=data["pin"], tag_mode=mode)
+end
+
+"""Inspect a pending local publication without contacting remotes or changing branches."""
+function pending_publication(name; root=get(ENV,"RAMURE_WORKSPACE",pwd()))
+    members = feature_members(name,root)
+    file = journal(first(members).first)
+    isfile(file) || return nothing
+    data = TOML.parsefile(file)
+    data["complete"] && return nothing
+    data["mode"] == "publish" && data["name"] == name || invalid("Different pending operation")
+    return recovery_review(name,root,members,data)
+end
+
 """Recheck and advance only outstanding local publications."""
 function resume_publication!(name; root=get(ENV,"RAMURE_WORKSPACE",pwd()), expected=nothing)
     members = feature_members(name,root)
@@ -391,6 +449,9 @@ function resume_publication!(name; root=get(ENV,"RAMURE_WORKSPACE",pwd()), expec
         data["mode"] == "publish" && data["name"] == name || invalid("Different pending operation")
         isnothing(expected) || expected == data["pin"] || invalid("Different publication review")
         data["complete"] && return data
-        return apply_publication(data,file,members)
+        return mkpidlock(release_file(root,name) * ".lock"; wait=false) do
+            recovery_review(name,root,members,data)
+            apply_publication(data,file,members)
+        end
     end
 end
