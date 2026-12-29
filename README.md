@@ -346,9 +346,12 @@ A remote, dirty, or occupied branch discrepancy requires inspection before retry
 
 `ramure integrate navigation --test` and `ramure publish navigation --test`
 execute project tests in disposable clones of the candidate commits. Use
-only on trusted code. The built-in tests run each package separately. For
-cross-project qualification pass a validator to `integrate!` or `publish!`
-that resolves and tests all candidate packages together. Publication requires
+only on trusted code. For multiple package roots, Ramure resolves the exact
+candidate paths together in a fresh parent environment and runs `Pkg.test`
+without allowing a fallback resolution. This checks joint compatibility
+independently of individual manifests. A single package uses its own project.
+For applications, nested packages, or checks against production locks, pass
+a dedicated validator to `integrate!` or `publish!`. Publication requires
 both release branches to be unoccupied. Updates are local. Registry tags are
 deferred to TagBot. For standalone products `publish!(name; validate,
 tag_mode=:local)` creates local tags as part of the per-repository transaction.
