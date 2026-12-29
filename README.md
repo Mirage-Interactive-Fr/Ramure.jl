@@ -60,8 +60,10 @@ identity or version mismatches, and direct source declarations that would
 redirect local dependencies. For the project and its local checkouts, it
 checks that required dependencies are locked under the correct name and UUID.
 It also checks versioned entries against declared compatibility, including
-optional dependencies when present. Projects without a manifest can still validate
-their settings. It uses Julia’s compatibility parser without resolving or modifying the lock.
+optional dependencies when present. Standalone projects without a manifest can still validate
+their settings. For a Julia workspace, run `julia --project=. -e 'using Pkg; Pkg.instantiate()'`
+at its root before CI or target execution. The CI check uses Julia’s compatibility
+parser without resolving or modifying the lock. Use `ramure check` for settings alone.
 
 Optional settings live in the project's existing `Project.toml`.
 
