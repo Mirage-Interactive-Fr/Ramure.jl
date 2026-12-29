@@ -49,6 +49,47 @@ function repo(root, name; app=false)
     return dir
 end
 
+@testset "Adopt an existing integration without recreating the merge" begin
+    mktempdir() do parent
+        root = repo(parent,"Existing")
+        remote = root * ".git"
+        run(`git clone -q --bare $root $remote`)
+        run(`git -C $root remote set-url origin $remote`)
+        base = Ramure.headref(root,"dev")
+        run(`git -C $root switch -qc feature/nav`)
+        write(joinpath(root,"play.jl"),"42")
+        run(`git -C $root commit -qam change`)
+        run(`git -C $root switch -q dev`)
+        cd(root) do
+            @test_throws ArgumentError adoption_review("nav")
+            run(`git merge --no-ff -qm integrated feature/nav`)
+            merged = Ramure.headref(root,"dev")
+            review = adoption_review("nav")
+            @test only(review.rows)["candidate"] == merged
+            io = IOBuffer()
+            @test Ramure.cli(["plan","adopt","nav"],io) == 0
+            @test endswith(String(take!(io)), "Review $(review.pin)\n")
+            @test_throws ArgumentError adopt_integration!("nav";expected="old",validate=Returns(true))
+            @test_throws ArgumentError adopt_integration!("nav";expected=review.pin,validate=Returns(false))
+            @test_throws ArgumentError adopt_integration!("nav";expected=review.pin,validate=rows->begin
+                write("late","preserve")
+                true
+            end)
+            @test read("late",String) == "preserve"
+            rm("late")
+            @test !isfile(Ramure.journal(root))
+            @test adopt_integration!("nav";expected=review.pin,validate=Returns(true))["complete"]
+            @test Ramure.headref(remote,"dev") == base
+            @test Ramure.headref(root,"dev") == merged
+            plan = push_review("nav",:integrate)
+            @test only(push_group!("nav",:integrate;expected=plan.pin).rows).state == :sent
+            @test Ramure.headref(remote,"dev") == merged
+            @test Ramure.headref(remote,"main") == base
+            @test_throws ArgumentError adoption_review("nav")
+        end
+    end
+end
+
 @testset "Candidate tests import the other unregistered candidate" begin
     mktempdir() do root
         rows = Dict{String,String}[]

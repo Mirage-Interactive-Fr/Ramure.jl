@@ -276,6 +276,57 @@ function resume!(name, members=feature_members(name); expected=nothing)
     end
 end
 
+"""Review existing local two-parent merges against their original feature and remote base."""
+function adoption_review(name, members=feature_members(name))
+    group = collect(members)
+    isempty(group) && invalid("Empty group")
+    allunique(common_dir(first(m)) for m in group) || invalid("Duplicate repository")
+    records = Dict{String,String}[]
+    branch = "feature/$name"
+    for (root, origin) in group
+        p = read_project(root)
+        repo = inspect_repo(root)
+        dev = p.integration
+        repo.root == p.root && repo.branch == dev && !repo.dirty ||
+            invalid("Check out a clean $dev at $root")
+        check_branch(root,dev)
+        check_branch(root,branch)
+        branch in (dev,p.publication) && invalid("Feature overlaps a reserved branch")
+        check_idle(root)
+        candidate = headref(root,dev)
+        base = git(root,"rev-parse","--verify","refs/remotes/origin/$dev")
+        tip = headref(root,branch)
+        tip != base && repo.head == candidate &&
+            git(root,"show","-s","--format=%P",candidate) == "$base $tip" ||
+            invalid("Expected an integration of $branch directly onto origin/$dev at $root")
+        git(root,"merge-base","--is-ancestor",base,tip)
+        git(root,"rev-parse","$candidate^{tree}") == git(root,"rev-parse","$tip^{tree}") ||
+            invalid("Merge differs from the feature at $root")
+        push_destination(root,origin)
+        verify_origin(root,origin,dev,base,branch,tip)
+        push!(records,Dict("root"=>repo.root,"dev"=>dev,"branch"=>branch,"base"=>base,
+            "tip"=>tip,"candidate"=>candidate,"previous"=>dev,"previous_oid"=>candidate,
+            "action"=>"adopt","state"=>"done"))
+    end
+    return (;rows=records,pin=integration_pin(name,group,records))
+end
+
+"""Test and record a reviewed local integration without moving any local or remote ref."""
+function adopt_integration!(name, members=feature_members(name); expected, validate)
+    group = collect(members)
+    isempty(group) && invalid("Empty group")
+    return with_locks(group) do
+        review = adoption_review(name,group)
+        review.pin == expected || invalid("Adoption plan changed")
+        validate(deepcopy(review.rows)) === true || invalid("Candidate qualification failed")
+        adoption_review(name,group) == review || invalid("Integration changed during qualification")
+        data = Dict{String,Any}("name"=>name,"mode"=>"integrate","complete"=>true,
+                                "review"=>review.pin,"rows"=>review.rows)
+        write_journal(journal(first(group).first),data)
+        return data
+    end
+end
+
 # Resolve the exact candidate trees together. Only the disposable parent
 # project receives path sources, so no developer project is rewritten.
 function test_package_group(directory, paths)

@@ -33,16 +33,20 @@ function check_branch(root, branch)
     git(root, "check-ref-format", "refs/heads/$branch")
 end
 
+function check_idle(root)
+    for file in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply",
+                 "rebase-merge", "sequencer", "BISECT_LOG", "index.lock")
+        path = git(root, "rev-parse", "--path-format=absolute", "--git-path", file)
+        ispath(path) && invalid("Git operation in progress: $file")
+    end
+end
+
 function checkout_row(p, branch, origin; reviewed=nothing)
     r = inspect_repo(p.root)
     check_branch(p.root, p.publication)
     r.root == p.root || invalid("Expected repository root: $(p.root)")
     r.dirty && invalid("Uncommitted changes in $(r.root)")
-    for file in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply",
-                 "rebase-merge", "sequencer", "BISECT_LOG", "index.lock")
-        path = git(r.root, "rev-parse", "--path-format=absolute", "--git-path", file)
-        ispath(path) && invalid("Git operation in progress: $file")
-    end
+    check_idle(r.root)
     check_branch(r.root, p.integration)
     check_branch(r.root, branch)
     branch in (p.integration, p.publication) && invalid("Feature overlaps a reserved branch")

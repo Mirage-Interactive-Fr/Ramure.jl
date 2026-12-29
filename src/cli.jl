@@ -22,13 +22,15 @@ ramure plan publish FEATURE
 ramure release set FEATURE PACKAGE CHANGE
 ramure release check FEATURE
 ramure plan integrate NAME [--isolated]
+ramure plan adopt NAME
+ramure adopt NAME --test --expect PIN
 ramure integrate NAME --test [--isolated] --expect PIN
 ramure resume NAME [--isolated] --expect PIN
 ramure publish NAME --test [--product-tags|--all-tags] [--expect PIN]
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
 
 CHANGE is fix, feature, breaking, patch, minor, major or X.Y.Z.
-Integration and push plans contact origins. Other plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
+Integration, adoption and push plans contact origins. Other plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
 
 function arguments(args, first)
     n = length(args) - first + 1
@@ -114,6 +116,16 @@ function cli(args, io)
     elseif length(args) == 5 && args[1:2] == ["resume","publication"] && args[4] == "--expect"
         resume_publication!(args[3];expected=args[5])
         println(io, "Completed local publication for ",args[3])
+    elseif length(args) == 3 && args[1:2] == ["plan","adopt"]
+        review = adoption_review(args[3])
+        for row in review.rows
+            println(io,row["root"]," ",row["dev"]," ",row["candidate"]," = ",
+                    row["base"]," + ",row["branch"]," ",row["tip"])
+        end
+        println(io,"Review ",review.pin)
+    elseif length(args) == 5 && args[1] == "adopt" && args[3:4] == ["--test","--expect"]
+        adopt_integration!(args[2];expected=args[5],validate=test_candidates)
+        println(io,"Recorded local integration for ",args[2])
     elseif length(args) in (3,4) && args[1:2] == ["plan","integrate"] &&
            (length(args) == 3 || args[4] == "--isolated")
         name = args[3]
