@@ -3,7 +3,33 @@
 common_dir(root) = realpath(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
 journal(root) = joinpath(common_dir(root), "ramure-operation.toml")
 headref(root, name) = git(root, "rev-parse", "--verify", "refs/heads/$name")
-function with_locks(f, members)
+participant_file(dir) = joinpath(dir, "ramure-participant.toml")
+
+# A later operation may use a different first member. Check both this
+# repository's own journal and any group it joined before the interruption.
+function check_participant(dir, recovering)
+    local_file = joinpath(dir, "ramure-operation.toml")
+    marker = participant_file(dir)
+    files = [local_file]
+    if ispath(marker) || islink(marker)
+        isfile(marker) && !islink(marker) || invalid("Invalid participant record at $dir")
+        record = TOML.parsefile(marker)
+        length(record) == 1 || invalid("Unexpected participant record at $dir")
+        owner = get(record, "journal", "")
+        owner isa String && isabspath(owner) && basename(owner) == "ramure-operation.toml" &&
+            isfile(owner) && !islink(owner) || invalid("Inspect missing group journal at $dir")
+        push!(files, owner)
+    end
+    for file in files
+        islink(file) && invalid("Linked operation journal at $dir")
+        ispath(file) || continue
+        file == recovering && continue
+        get(TOML.parsefile(file), "complete", false) === true ||
+            invalid("Pending group operation. Resume from $file")
+    end
+end
+
+function with_locks(f, members; recovering=nothing)
     locations = sort!([common_dir(first(m)) for m in members])
     allunique(locations) || invalid("Duplicate repository")
     held = Any[]
@@ -13,10 +39,28 @@ function with_locks(f, members)
             lock = mkpidlock(path; wait=false, mode=0o600)
             push!(held, lock)
         end
+        foreach(dir -> check_participant(dir, recovering), locations)
         return f()
     finally
         foreach(close, reverse(held))
     end
+end
+
+function mark_participants(file, members)
+    for (root, _) in Iterators.drop(members,1)
+        write_journal(participant_file(common_dir(root)), Dict("journal"=>file))
+    end
+end
+
+function finish_group(file, data, members)
+    data["complete"] = true
+    write_journal(file, data)
+    for (root, _) in Iterators.drop(members,1)
+        marker = participant_file(common_dir(root))
+        isfile(marker) && !islink(marker) && TOML.parsefile(marker) == Dict("journal"=>file) &&
+            rm(marker)
+    end
+    return data
 end
 
 function write_journal(file, data)
@@ -150,6 +194,7 @@ function apply_group(file, data, members)
     for (r, member) in zip(rows, members)
         check_record(r, member, mode, data["name"])
     end
+    mark_participants(file, members)
     for (r, member) in zip(rows, members)
         action = check_record(r, member, mode, data["name"])
         if action != :done
@@ -163,9 +208,7 @@ function apply_group(file, data, members)
         check_record(r, member, mode, data["name"]) == :done ||
             invalid("Group changed before completion at " * r["root"])
     end
-    data["complete"] = true
-    write_journal(file, data)
-    return data
+    return finish_group(file, data, members)
 end
 
 function integration_pin(name, group, rows)
@@ -219,8 +262,8 @@ integrate!(name, members=feature_members(name); validate, expected=nothing) = st
 function resume!(name, members=feature_members(name); expected=nothing)
     group = collect(members)
     isempty(group) && invalid("Empty group")
-    return with_locks(group) do
-        file = journal(first(group).first)
+    file = journal(first(group).first)
+    return with_locks(group; recovering=file) do
         data = TOML.parsefile(file)
         data["name"] == name || invalid("Different pending feature")
         if haskey(data,"review") || !isnothing(expected)
