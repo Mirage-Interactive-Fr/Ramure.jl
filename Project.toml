@@ -1,13 +1,19 @@
 name = "Ramure"
 uuid = "e8cb6aec-a336-4130-b1c1-0ccb6e5dfabd"
 authors = ["Mirage Interactive contributors"]
-version = "0.1.0"
+version = "0.2.0"
 license = "EUPL-1.2"
 
 [deps]
+Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+FileWatching = "7b1f6079-737a-58dc-b8bc-7a2ca5c1b5ee"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
 [compat]
+Pkg = "1"
+SHA = "0.7, 1"
+FileWatching = "1"
 TOML = "1"
 julia = "1.13"
 
@@ -28,3 +34,4 @@ publication_line = "main"
 
 [ramure.targets.test]
 script = "test/runtests.jl"
+extras = ["Test"]

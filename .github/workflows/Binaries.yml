@@ -25,22 +25,43 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUEST: ${{ inputs.tag }}
+          STARTED: ${{ github.event.workflow_run.run_started_at }}
+          FINISHED: ${{ github.event.workflow_run.updated_at }}
         run: |
-          set -eu
+          set -euo pipefail
           tag="$REQUEST"
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then tag="$GITHUB_REF_NAME"; fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
-            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            # A skipped TagBot job can also produce a successful workflow.
+            [[ -n "$STARTED" && -n "$FINISHED" ]]
+            tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+              jq -r --arg start "$STARTED" --arg end "$FINISHED" '
+                .[] | select(.draft == false and .prerelease == false and
+                  .published_at >= $start and .published_at <= $end) | .tag_name')
+            if [[ -z "$tags" ]]; then echo "No release published by this run"; exit 0; fi
+            if [[ "$tags" == *$'\n'* ]]; then
+              echo "Multiple releases detected. Dispatch Binaries separately for each tag." >&2
+              exit 1
+            fi
+            tag="$tags"
           fi
           ref="$GITHUB_SHA"
           if [[ -n "$tag" ]]; then
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+            releases=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+            if ! jq -e --arg tag "$tag" 'any(.[]; .tag_name == $tag and .draft == false)' <<< "$releases" >/dev/null; then
+              echo "No published release for $tag. Dispatch Binaries once the release exists."
+              [[ "$GITHUB_EVENT_NAME" == push ]] && exit 0
+              exit 1
+            fi
+            ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)
+            [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
   native:
     needs: source
+    if: needs.source.outputs.ref != ''
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -59,14 +80,22 @@ jobs:
         env:
           TAG: ${{ needs.source.outputs.tag }}
           JULIA_NUM_PRECOMPILE_TASKS: '2'
+          # Target the architecture baseline, independent of the hosted runner CPU.
+          JULIA_CPU_TARGET: generic
         run: |
           set -eu
           julia --startup-file=no -e 'using TOML; v=TOML.parsefile("Project.toml")["version"]; @assert isempty(ENV["TAG"]) || ENV["TAG"] == "v"*v'
           julia --startup-file=no --project=compiler -e 'using Pkg; Pkg.add(PackageSpec(name="JuliaC", version="0.3.9"))'
           julia --startup-file=no --project=compiler -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe ramure --bundle bundle --trim=no .
+          unset JULIA_CPU_TARGET
           bundle/bin/ramure --version
           bundle/bin/ramure check --ci
           bundle/bin/ramure status
+          if bundle/bin/ramure --help | grep -q "ramure new script"; then
+            cli="$PWD/bundle/bin/ramure"
+            mkdir trial
+            (cd trial && printf "[deps]\n" > Project.toml && "$cli" new script simulate && "$cli" run simulate && test ! -f Manifest.toml)
+          fi
           cp LICENSE README.md bundle/
           tar -czf "ramure-$RUNNER_OS-$RUNNER_ARCH.tar.gz" -C bundle .
       - uses: actions/upload-artifact@v7
@@ -79,6 +108,7 @@ jobs:
     needs: [source, native]
     if: needs.source.outputs.tag != ''
     runs-on: ubuntu-latest
+    concurrency: binary-upload-${{ needs.source.outputs.tag }}
     permissions:
       contents: write
     steps:
@@ -89,8 +119,42 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.source.outputs.tag }}
+          REF: ${{ needs.source.outputs.ref }}
         run: |
-          set -eu
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "${{ needs.source.outputs.ref }}"
-          sha256sum ramure-*.tar.gz > SHA256SUMS
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" ramure-*.tar.gz SHA256SUMS
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/refs/tags/$TAG" --jq .sha)" = "$REF"
+          archives=(ramure-{Linux-X64,Linux-ARM64,Windows-X64,macOS-X64,macOS-ARM64}.tar.gz)
+          for file in "${archives[@]}"; do test -s "$file" && test ! -L "$file" || exit 1; done
+          sha256sum "${archives[@]}" > SHA256SUMS
+          assets=$(gh api "$repo/releases/tags/$TAG" --jq '.assets')
+          # A second complete build can have different archive timestamps. Verify
+          # the published checksum list against GitHub's file digests in that case.
+          if jq -e 'any(.[]; .name == "SHA256SUMS")' <<< "$assets" >/dev/null; then
+            published=$(gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -O -)
+            for file in "${archives[@]}"; do
+              digest=$(jq -er --arg file "$file" '.[] | select(.name == $file and .state == "uploaded") | .digest' <<< "$assets")
+              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              grep -Fxq "${digest#sha256:}  $file" <<< "$published"
+            done
+            echo "All five release archives already verified"
+            exit 0
+          fi
+          missing=()
+          for file in "${archives[@]}" SHA256SUMS; do
+            digest=$(jq -er --arg file "$file" '
+              map(select(.name == $file)) |
+              if length == 0 then "absent"
+              elif length == 1 and .[0].state == "uploaded" then .[0].digest
+              else error("Incomplete or ambiguous asset: " + $file) end' <<< "$assets")
+            if [[ "$digest" == absent ]]; then
+              missing+=("$file")
+            elif [[ "$digest" != "sha256:$(sha256sum "$file" | cut -d" " -f1)" ]]; then
+              echo "Refusing to replace release asset $file" >&2
+              exit 1
+            fi
+          done
+          # Upload the checksum list last. A retry reuses these exact build artifacts.
+          for file in "${missing[@]}"; do
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$file"
+          done

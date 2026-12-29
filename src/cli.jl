@@ -1,11 +1,22 @@
 const USAGE = """
 ramure status [julia]
+ramure new script NAME [EXTRA ...]
+ramure run [--session NAME] TARGET [ARGS ...]
+ramure status julia --session NAME
+ramure checkout NAME [--isolated] [--dry-run]
+ramure resume NAME
+ramure resume publication NAME --expect PIN
 ramure check [--ci]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
+ramure plan publish FEATURE
+ramure release set FEATURE PACKAGE CHANGE
+ramure release check FEATURE
+ramure integrate NAME --test
+ramure publish NAME --test [--product-tags] [--expect PIN]
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
 
 CHANGE is fix, feature, breaking, patch, minor, major or X.Y.Z.
-All operations are read-only and use local Git refs."""
+Plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
 
 function arguments(args, first)
     n = length(args) - first + 1
@@ -17,12 +28,29 @@ function cli(args, io)
     if isempty(args) || args == ["--help"] || args == ["-h"]
         println(io, USAGE)
     elseif args == ["--version"]
-        println(io, "ramure 0.1.0")
+        println(io, "ramure 0.2.0")
+    elseif length(args) >= 3 && args[1:2] == ["new", "script"]
+        println(io, create_target!(args[3]; extras=args[4:end]))
+    elseif length(args) >= 2 && first(args) == "run"
+        if args[2] == "--session"
+            length(args) >= 4 || invalid(USAGE)
+            context = session_context(args[3])
+            run_target(args[4]; context..., args=args[5:end])
+        else
+            run_target(args[2]; args=args[3:end])
+        end
+    elseif length(args) == 4 && args[1:3] == ["status","julia","--session"]
+        context = session_context(args[4])
+        println(io, "Project ", context.root)
+        for (uuid,source) in sort!(collect(session_sources(context.session)); by=first)
+            println(io, uuid, " ", source)
+        end
     elseif args == ["status"]
         r = inspect_repo()
         println(io, isempty(r.branch) ? "(detached)" : r.branch, " ", r.head, r.dirty ? " dirty" : " clean")
     elseif args == ["status", "julia"] || args == ["check"] || args == ["check", "--ci"]
         p = read_project()
+        validate_workspace(p.root)
         check_branch(p.root, p.integration)
         check_branch(p.root, p.publication)
         println(io, p.name, " ", something(p.version, "unversioned"), " ", p.kind)
@@ -30,12 +58,82 @@ function cli(args, io)
         for name in sort!(collect(keys(p.targets)))
             println(io, name, " ", relpath(p.targets[name], p.root))
         end
+        args == ["check", "--ci"] && check_julia(p.root)
         println(io, "Project settings valid")
+        if args == ["status", "julia"]
+            report = julia_status(p.root)
+            println(io, "Manifest ", something(report.manifest, "(unresolved)"))
+            for row in report.entries
+                println(io, row.name, " ", row.uuid, " ", row.source,
+                        " locked=", something(row.locked, "-"),
+                        " path=", something(row.path, "-"),
+                        " checkout=", something(row.actual, "-"),
+                        " state=", row.state)
+            end
+        end
+    elseif length(args) == 4 && args[1] == "checkout" && Set(args[3:4]) == Set(["--dry-run","--isolated"])
+        members = feature_members(args[2])
+        rows = open_session!(args[2], members; dry_run=true)
+        session = session_for(args[2], members, session_parent())
+        for (row,(path,_)) in zip(rows,session.members)
+            println(io, row.action, " ", path, " ", row.branch, " ", row.tip)
+        end
+    elseif length(args) in (2,3) && args[1] == "checkout"
+        members = feature_members(args[2])
+        if length(args) == 3 && args[3] == "--isolated"
+            session = open_session!(args[2], members)
+            for (path, _) in session.members
+                println(io, path)
+            end
+            return 0
+        end
+        if length(args) == 3
+            args[3] == "--dry-run" || invalid(USAGE)
+            for row in plan_checkout(args[2], members)
+                println(io, row.action, " ", row.root, " ", row.branch, " ", row.tip)
+            end
+        else
+            checkout!(args[2], members)
+            println(io, "Selected feature/", args[2])
+        end
+    elseif length(args) == 5 && args[1:2] == ["resume","publication"] && args[4] == "--expect"
+        resume_publication!(args[3];expected=args[5])
+        println(io, "Completed local publication for ",args[3])
+    elseif length(args) == 2 && args[1] == "resume"
+        resume!(args[2])
+        println(io, "Completed ", args[2])
     elseif length(args) >= 2 && args[1:2] == ["plan", "checkout"]
         length(args) >= 3 || invalid("Missing feature")
         for r in plan_checkout(args[3], arguments(args, 4))
             println(io, r.action, " ", r.branch, " ", r.root, " base=", r.base, " tip=", r.tip)
         end
+    elseif length(args) >= 3 && args[3] == "--test" && first(args) == "publish"
+        flags = args[4:end]
+        product = !isempty(flags) && first(flags) == "--product-tags"
+        product && popfirst!(flags)
+        isempty(flags) || (length(flags)==2 && first(flags)=="--expect") || invalid(USAGE)
+        mode = product ? :product : :registry
+        expected = isempty(flags) ? release_pin(args[2],release_matrix(args[2]);tag_mode=mode) : last(flags)
+        println(io, "Publication pin ", expected)
+        flush(io)
+        publish!(args[2]; validate=test_candidates, tag_mode=mode, expected)
+        println(io, "Completed local publication for ", args[2])
+    elseif length(args) == 3 && args[3] == "--test" && first(args) == "integrate"
+        integrate!(args[2]; validate=test_candidates)
+        println(io, "Completed local ", first(args), " for ", args[2])
+    elseif length(args) == 5 && args[1:2] == ["release", "set"]
+        set_release!(get(ENV, "RAMURE_WORKSPACE", pwd()), args[3], args[4], args[5])
+    elseif length(args) == 3 && args[1:2] in (["plan", "publish"], ["release", "check"])
+        rows = release_matrix(args[3])
+        for row in rows
+            println(io, row.name, " ", row.previous, " -> ", row.proposed, " ", row.action)
+            for msg in row.blockers
+                println(io, "  ! ", msg)
+            end
+        end
+        first(args) == "release" && release_check(rows)
+        println(io, "registry pin ", release_pin(args[3],rows))
+        println(io, "product pin ", release_pin(args[3],rows; tag_mode=:product))
     elseif length(args) >= 2 && args[1:2] == ["plan", "publish"]
         pairs = Pair{String,Union{String,Symbol}}[]
         for (dir, change) in arguments(args, 3)
@@ -50,13 +148,22 @@ function cli(args, io)
     return 0
 end
 
+# Base.showerror for a failed Cmd can serialize the entire inherited environment.
+# The child's own stderr already carries its diagnostics.
+function cli_diagnostic(e::ProcessFailedException)
+    codes = [p.termsignal == 0 ? "exit $(p.exitcode)" : "signal $(p.termsignal)" for p in e.procs]
+    return "Child process failed (" * join(codes, ", ") * ")"
+end
+cli_diagnostic(e::Base.IOError) = "I/O operation failed (code $(e.code))"
+cli_diagnostic(e) = sprint(showerror,e)
+
 """Command line entry point. Returns zero on success and one on invalid input."""
 function @main(args::Vector{String})
     try
         return cli(args, Core.stdout)
     catch e
         e isa InterruptException && rethrow()
-        println(Core.stderr, "ramure: ", e isa ArgumentError && e.msg isa String ? e.msg::String : "check the project and local Git references")
+        println(stderr, "ramure: ", cli_diagnostic(e))
         return 1
     end
 end

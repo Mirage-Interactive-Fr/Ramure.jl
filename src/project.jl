@@ -5,6 +5,8 @@ struct Project
     kind::Symbol
     integration::String
     publication::String
+    maintenance_suffix::String
+    work_prefixes::Vector{String}
     targets::Dict{String,String}
 end
 
@@ -53,21 +55,29 @@ function read_project(dir::AbstractString=pwd())
     root = realpath(dir)
     data = TOML.parsefile(joinpath(root, "Project.toml"))
     cfg = table(data, "ramure")
-    checkkeys(cfg, ("schema", "kind", "integration_line", "publication_line", "targets"), "ramure")
+    checkkeys(cfg, ("schema", "kind", "integration_line", "publication_line", "maintenance_suffix", "work_prefixes", "targets", "repositories", "features"), "ramure")
     get(cfg, "schema", 1) === 1 || invalid("Unsupported Ramure schema")
     kind = field(cfg, "kind", haskey(data, "etendu") ? "application" : "package")
     kind in ("application", "package") || invalid("Unknown kind: $kind")
     dev = field(cfg, "integration_line", "dev")
     mainline = field(cfg, "publication_line", "main")
     dev == mainline && invalid("Integration and publication lines must differ")
+    suffix = field(cfg, "maintenance_suffix", "dev")
+    valid_role(s) = occursin(r"^[A-Za-z0-9][A-Za-z0-9_-]*$", s)
+    valid_role(suffix) || invalid("Invalid maintenance suffix")
+    prefixes = get(cfg, "work_prefixes", ["feature/", "fix/", "bugfix/", "hotfix/", "work/"])
+    prefixes isa AbstractVector && all(x -> x isa String && endswith(x, "/") &&
+        valid_role(chop(x)), prefixes) && allunique(prefixes) && "feature/" in prefixes ||
+        invalid("Expected distinct work prefixes including feature/")
     targets = Dict{String,String}()
     rows = table(cfg, "targets")
     for name in keys(rows)
         isempty(strip(name)) && invalid("Empty target name")
         row = table(rows, name)
-        checkkeys(row, ("script",), "target $name")
+        checkkeys(row, ("script", "extras"), "target $name")
+        target_extras(data, row)
         targets[name] = local_script(root, field(row, "script", ""))
     end
     v = haskey(data, "version") ? version_number(data["version"]) : nothing
-    return Project(root, field(data, "name", basename(root)), v, Symbol(kind), dev, mainline, targets)
+    return Project(root, field(data, "name", basename(root)), v, Symbol(kind), dev, mainline, suffix, String[prefixes...], targets)
 end

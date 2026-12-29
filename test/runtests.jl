@@ -1,5 +1,20 @@
 using Ramure, Test
 
+@testset "Child diagnostics omit process environments and command arguments" begin
+    cmd = `$(Base.julia_cmd()) --startup-file=no -e "exit(7)" -- private-argument`
+    err = try
+        run(addenv(cmd,"RAMURE_PRIVATE_TEST"=>"private-value"))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ProcessFailedException
+    message = Ramure.cli_diagnostic(err)
+    @test occursin("exit 7",message)
+    @test !occursin("private",message)
+    @test !occursin("RAMURE_PRIVATE_TEST",message)
+end
+
 function repo(root, name; app=false)
     dir = mkdir(joinpath(root, name))
     run(`git init -q -b dev $dir`)
@@ -83,6 +98,530 @@ end
                      "[ramure]\nintegration_line = \"main\"")
             write(joinpath(d, "Project.toml"), text)
             @test_throws ArgumentError read_project(d)
+        end
+    end
+end
+
+@testset "coordinated work and recovery" begin
+    mktempdir() do root
+        paths = [repo(root, name) for name in ("X", "Y", "Z")]
+        x, y, z = paths
+        for p in paths
+            remote = p * ".git"
+            run(`git clone -q --bare $p $remote`)
+            run(`git -C $p remote set-url origin $remote`)
+        end
+        write(joinpath(root, "Project.toml"), """
+        [ramure.repositories.X]
+        path = "X"
+        origin = $(repr(x * ".git"))
+        [ramure.repositories.Y]
+        path = "Y"
+        origin = $(repr(y * ".git"))
+        [ramure.features.nav]
+        members = ["Y", "X"]
+        [ramure.features.nav.depends_on]
+        Y = ["X"]
+        """)
+        group = feature_members("nav", root)
+        @test first.(group) == realpath.([x, y])
+        @test_throws ArgumentError feature_members("other", root)
+        @test_throws ArgumentError Ramure.toposort(["A"], Dict("A"=>["A"]))
+        write(joinpath(y, "untracked"), "important")
+        @test_throws ArgumentError checkout!("nav", group)
+        @test inspect_repo(x).branch == "dev"
+        rm(joinpath(y, "untracked"))
+        @test checkout!("nav", group)["complete"]
+        @test inspect_repo(z).branch == "dev"
+        @test checkout!("nav", group)["complete"]
+        @test inspect_repo(y).branch == "feature/nav"
+        @test resume!("nav", group)["complete"]
+        for p in [x, y]
+            write(joinpath(p, "play.jl"), "42")
+            run(`git -C $p commit -qam change`)
+        end
+        before = Ramure.headref(x, "dev")
+        @test_throws ArgumentError integrate!("nav", group; validate=rows -> false)
+        @test Ramure.headref(x, "dev") == before
+        # Simulate interruption after the first local update and before recording it.
+        rows = Ramure.prepare("nav", group, "integrate")
+        Ramure.candidates!(rows)
+        journal = Dict{String,Any}("name"=>"nav", "mode"=>"integrate", "complete"=>false, "rows"=>rows)
+        Ramure.write_journal(Ramure.journal(x), journal)
+        Ramure.apply_record(rows[1], :current, "integrate")
+        write(joinpath(y, "dirty"), "keep")
+        @test_throws ArgumentError resume!("nav", group)
+        @test Ramure.headref(y, "dev") == rows[2]["base"]
+        rm(joinpath(y, "dirty"))
+        @test resume!("nav", group)["complete"]
+        @test operation_status(x)["complete"]
+        for (i,p) in enumerate([x,y])
+            @test Ramure.headref(p,"dev") == rows[i]["candidate"]
+            @test Ramure.headref(p,"main") == rows[i]["base"]
+            @test inspect_repo(p).branch == "feature/nav"
+        end
+    end
+end
+
+@testset "disposable environments" begin
+    mktempdir() do root
+        project = joinpath(root, "Project.toml")
+        text = """
+        [deps]
+        Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+        [extras]
+        Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+        [compat]
+        julia = "1.13"
+        [ramure.targets.demo]
+        script = "demo.jl"
+        extras = ["Test"]
+        """
+        write(project, text)
+        write(joinpath(root, "demo.jl"), """
+        using Test, Dates
+        @test ARGS == ["some text"]
+        @test LOAD_PATH == ["@", "@stdlib"]
+        @test realpath(pwd()) == realpath(@__DIR__)
+        @test Date(2026,1,1) isa Date
+        """)
+        @test isnothing(run_target("demo"; root, args=["some text"]))
+        mktempdir() do scratch
+            target = prepare_target!(scratch, "demo"; root)
+            @test target.environment == joinpath(realpath(scratch), "target")
+            @test target.script == realpath(joinpath(root, "demo.jl"))
+            @test haskey(Ramure.TOML.parsefile(joinpath(target.environment, "Project.toml"))["deps"], "Test")
+            @test isfile(joinpath(target.environment, "Manifest.toml"))
+            @test_throws ArgumentError prepare_target!(scratch, "demo"; root)
+            @test isfile(joinpath(target.environment, "Manifest.toml"))
+        end
+        @test read(project, String) == text
+        @test sort(readdir(root)) == ["Project.toml", "demo.jl"]
+        write(project, replace(text, "[\"Test\"]"=>"[\"Absent\"]"))
+        @test_throws ArgumentError read_project(root)
+    end
+    manifest(ver) = Ramure.TOML.parse("[[deps.A]]\nuuid = \"abc\"\nversion = \"$ver\"")
+    @test_throws ArgumentError Ramure.check_shared(manifest("1.0.0"), manifest("1.0.1"))
+end
+
+@testset "isolated sessions keep the primary checkouts" begin
+    mktempdir() do parent
+        root = repo(parent, "Library")
+        uuid = "321eb832-fa6e-410b-8325-48567ab5ce5c"
+        project = joinpath(root, "Project.toml")
+        write(project, "uuid = \"$uuid\"\n" * read(project, String))
+        mkdir(joinpath(root, "src"))
+        write(joinpath(root, "src", "Library.jl"), "module Library\nanswer() = 0\nend")
+        run(`git -C $root add .`)
+        run(`git -C $root commit -qm package`)
+        run(`git -C $root update-ref refs/remotes/origin/dev HEAD`)
+        origin = root * ".git"
+        run(`git clone -q --bare $root $origin`)
+        run(`git -C $root remote set-url origin $origin`)
+        original = inspect_repo(root)
+        group = [root => origin]
+        withenv("RAMURE_SESSION_PARENT"=>parent,"RAMURE_WORKSPACE"=>root) do
+            cd(root) do
+                @test_throws ArgumentError session_context("example")
+                preview = IOBuffer()
+                @test Ramure.cli(["checkout","example","--isolated","--dry-run"],preview) == 0
+                @test occursin("session-",String(take!(preview)))
+                @test !ispath(joinpath(parent,".ramure"))
+            end
+        end
+        session = open_session!("example", group; parent)
+        @test inspect_repo(root) == original
+        dest = only(session.members).first
+        @test inspect_repo(dest).branch == "feature/example"
+        @test open_session!("example", group; parent).directory == session.directory
+        @test session_sources(session)[uuid] == realpath(dest)
+        write(joinpath(dest, "src", "Library.jl"), "module Library\nanswer() = 42\nend")
+        projectroot = mkdir(joinpath(parent,"consumer"))
+        write(joinpath(projectroot,"Project.toml"), """
+        [deps]
+        Library = "$uuid"
+        [ramure.targets.test]
+        script = "test.jl"
+        """)
+        write(joinpath(projectroot,"test.jl"), "using Library; @assert Library.answer() == 42")
+        @test isnothing(run_target("test"; root=projectroot, session))
+        @test inspect_repo(root) == original
+        @test inspect_repo(dest).dirty
+        write(joinpath(dest,"play.jl"), """
+        using Library
+        @assert realpath(pwd()) == realpath(@__DIR__)
+        @assert realpath(pkgdir(Library)) == realpath(@__DIR__)
+        @assert Library.answer() == 42
+        @assert ARGS == ["--session","payload"]
+        """)
+        withenv("RAMURE_SESSION_PARENT"=>parent, "RAMURE_WORKSPACE"=>root) do
+            cd(root) do
+                @test session_context("example").root == realpath(dest)
+                io = IOBuffer()
+                @test Ramure.cli(["status","julia","--session","example"],io) == 0
+                @test occursin(uuid * " " * realpath(dest),String(take!(io)))
+                @test Ramure.cli(["run","--session","example","play","--session","payload"],io) == 0
+                @test inspect_repo(root) == original
+                @test_throws ArgumentError session_context("example";root=joinpath(root,"src"))
+                # A nested package is only a dependency of Library, never of the consumer.
+                inner = mkdir(joinpath(dest, "Inner"))
+                innerid = "f31f82c2-5609-4ebe-9bc5-10c8a55673dd"
+                write(joinpath(inner,"Project.toml"), "name='Inner'\nuuid='$innerid'\nversion='1.0.0'\n")
+                write(joinpath(mkdir(joinpath(inner,"src")),"Inner.jl"), "module Inner\nanswer() = 73\nend")
+                open(joinpath(dest,"Project.toml"),"a") do io
+                    write(io,"\n[deps]\nInner='$innerid'\n[workspace]\nprojects=['Inner']\n")
+                end
+                write(joinpath(dest,"src","Library.jl"),"module Library\nimport Inner\nanswer() = Inner.answer()\nend")
+                write(joinpath(projectroot,"test.jl"), "using Library; @assert Library.answer() == 73")
+                with_target("test";root=projectroot,session) do env,script
+                    @test !haskey(Ramure.TOML.parsefile(joinpath(env,"Project.toml"))["deps"],"Inner")
+                    @test Ramure.identities(Ramure.manifest_data(joinpath(env,"Manifest.toml")))[innerid][3] == realpath(inner)
+                    run(Ramure.julia_command(env,[script]))
+                end
+                run(`git -C $dest switch -q --detach`)
+                @test_throws ArgumentError session_context("example")
+            end
+        end
+    end
+end
+
+@testset "reviewed local commits are limited to isolated preparation" begin
+    mktempdir() do parent
+        root = repo(parent, "Library")
+        origin = root * ".git"
+        run(`git clone -q --bare $root $origin`)
+        run(`git -C $root remote set-url origin $origin`)
+        group = [root => origin]
+        upstream = inspect_repo(root).head
+        run(`git -C $root commit --allow-empty -qm local`)
+        local_tip = inspect_repo(root).head
+        pins = Dict(origin => (upstream => local_tip))
+        preview(pin) = open_session!("example",group; parent,reviewed_bases=pin,dry_run=true)
+        @test_throws ArgumentError plan_checkout("example",group)
+        @test_throws ArgumentError preview(Dict())
+        @test_throws ArgumentError preview(Dict("other" => (upstream => local_tip)))
+        @test_throws ArgumentError preview(Dict(origin => (upstream => upstream)))
+        @test only(preview(pins)).base == local_tip
+        @test !ispath(joinpath(parent,".ramure"))
+        @test isempty(Ramure.git(root,"branch","--list","feature/example"))
+        run(`git -C $root push -q origin HEAD:refs/heads/another`)
+        run(`git -C $origin update-ref refs/heads/dev $local_tip $upstream`)
+        @test_throws ArgumentError preview(pins)
+        run(`git -C $origin update-ref refs/heads/dev $upstream $local_tip`)
+        session = open_session!("example",group; parent,reviewed_bases=pins)
+        @test inspect_repo(first(only(session.members))).head == local_tip
+        @test only(preview(pins)).action == :current
+        @test_throws ArgumentError plan_checkout("example",session.members)
+        @test_throws ArgumentError integrate!("example",session.members;validate=Returns(true))
+        @test inspect_repo(root).head == local_tip
+        @test Ramure.git(origin,"rev-parse","dev") == upstream
+        run(`git -C $root update-ref refs/remotes/origin/dev $local_tip`)
+        @test_throws ArgumentError preview(pins)
+        sibling = Ramure.git(root,"commit-tree","HEAD^{tree}","-p",upstream,"-m","peer")
+        run(`git -C $root update-ref refs/remotes/origin/dev $sibling`)
+        @test_throws ProcessFailedException preview(Dict(origin => (sibling => local_tip)))
+    end
+end
+
+@testset "mixed product and package releases" for mode in (:local,:product)
+    mktempdir() do root
+        libs = repo(root, "Lib")
+        game = repo(root, "Game"; app=true)
+        run(`git init -q $root`)
+        write(joinpath(root, "Project.toml"), """
+        [ramure.repositories.Lib]
+        path = "Lib"
+        origin = $(repr(libs * ".git"))
+        [ramure.repositories.Game]
+        path = "Game"
+        origin = $(repr(game * ".git"))
+        [ramure.features.nav]
+        members = ["Game", "Lib"]
+        """)
+        id = "13ae42b8-6e9a-471d-b42c-bb6d0276b65c"
+        for p in (libs, game)
+            file = joinpath(p,"Project.toml")
+            if p == libs
+                write(file, "uuid = \"$id\"\n" * read(file,String))
+                run(`git -C $p commit -qam identity`)
+                run(`git -C $p update-ref refs/heads/main HEAD`)
+            end
+            new = p == libs ? "0.5.3" : "2.0.0"
+            write(file,replace(read(file,String),"0.5.2"=>new))
+            if p == game
+                open(file,"a") do io
+                    println(io,"\n[deps]\nLib = \"$id\"\n[compat]\nLib = \"0.5\"")
+                end
+            end
+            run(`git -C $p commit -qam version`)
+            run(`git -C $p switch -qc feature/nav`)
+            remote = p * ".git"
+            run(`git clone -q --bare $p $remote`)
+            run(`git -C $p remote set-url origin $remote`)
+            run(`git -C $p fetch -q origin`)
+        end
+        plan = release_matrix("nav"; root)
+        @test [r.name for r in plan] == ["Lib","Game"]
+        @test [r.proposed for r in plan] == [v"0.5.3",v"2"]
+        @test release_check(plan)
+        @test_throws ArgumentError set_release!(root, "nav", "Lib", "0.5.2"; expected=plan)
+        run(`git -C $libs tag v0.5.4`)
+        @test_throws ArgumentError set_release!(root, "nav", "Lib", "0.5.4")
+        @test_throws ArgumentError set_release!(root, "nav", "Lib", :major; expected=plan)
+        run(`git -C $libs tag -d v0.5.4`)
+        set_release!(root, "nav", "Lib", :major; expected=plan)
+        @test_throws ArgumentError set_release!(root, "nav", "Game", :minor; expected=plan)
+        @test [r.action for r in release_matrix("nav"; root)] == ["major","prepared"]
+        @test_throws ArgumentError release_check(release_matrix("nav"; root))
+        set_release!(root, "nav", "Lib", :patch)
+        set_release!(root, "nav", "Game", "2.0.0")
+        @test release_check(release_matrix("nav"; root))
+        @test_throws ArgumentError publish!("nav"; root, validate=rows -> false)
+        @test isempty(Ramure.git(game,"tag"))
+        reviewed = release_pin("nav",release_matrix("nav";root);root,tag_mode=mode)
+        remote = game * ".git"
+        run(`git -C $remote branch -m main archived`)
+        @test_throws ArgumentError publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows->true)
+        run(`git -C $remote branch -m archived main`)
+        @test_throws ArgumentError publish!("nav";root,expected=reviewed,validate=rows->true)
+        before = Ramure.headref(game,"main")
+        @test_throws ArgumentError publish!("nav";root,tag_mode=mode,expected=reviewed,
+            validate=rows -> begin
+                set_release!(root,"nav","Game","none")
+                true
+            end)
+        @test Ramure.headref(game,"main") == before
+        @test_throws ArgumentError publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows->true)
+        set_release!(root,"nav","Game","2.0.0")
+        result = publish!("nav";root,tag_mode=mode,expected=reviewed,validate=rows -> length(rows)==2)
+        @test result["complete"] && result["pin"] == reviewed
+        @test Ramure.git(game,"tag") == "v2.0.0"
+        @test Ramure.git(libs,"tag") == (mode == :local ? "v0.5.3" : "")
+        @test Ramure.headref(libs,"main") == Ramure.headref(libs,"dev")
+        @test resume_publication!("nav";root)["complete"]
+        withenv("RAMURE_WORKSPACE"=>root) do
+            @test_throws ArgumentError Ramure.cli(["resume","publication","nav","--expect","wrong"],IOBuffer())
+            @test Ramure.cli(["resume","publication","nav","--expect",reviewed],IOBuffer()) == 0
+        end
+    end
+end
+
+@testset "branch roles and Julia source provenance" begin
+    mktempdir() do root
+        dir = repo(root, "Consumer")
+        project = joinpath(dir, "Project.toml")
+        original = read(project, String)
+        write(project, replace(original, "[ramure.targets.play]" => "[ramure]\nmaintenance_suffix=\"maint\"\nwork_prefixes=[\"feature/\",\"fix/\"]\n[ramure.targets.play]"))
+        @test read_project(dir).maintenance_suffix == "maint"
+        @test read_project(dir).work_prefixes == ["feature/", "fix/"]
+        write(project, replace(read(project,String), "feature/" => "../"))
+        @test_throws ArgumentError read_project(dir)
+        write(project, original)
+        @test isempty(julia_status(dir).entries)
+        id = "3aaf2213-56a2-497e-b514-550494bce6d0"
+        write(joinpath(dir,"Manifest.toml"), """
+        manifest_format = "2.0"
+        [[deps.Local]]
+        path = "../Local"
+        uuid = "$id"
+        version = "1.0.0"
+        [[deps.Remote]]
+        uuid = "7f06430b-272d-4c8f-aad7-f05d826c8f77"
+        repo-url = "https://example.invalid/redacted"
+        """)
+        status() = first(julia_status(dir).entries)
+        @test status().state == :missing
+        path = joinpath(mkdir(joinpath(root, "Local")), "Project.toml")
+        write(path,"name = \"Local\"\nuuid = \"$id\"\nversion = \"1.1.0\"\n")
+        @test status().state == :version_mismatch
+        @test status().locked == "1.0.0"
+        @test status().actual == "1.1.0"
+        write(path, replace(read(path,String), "1.1.0"=>"1.0.0"))
+        @test status().state == :matched
+        write(path, replace(read(path,String), "Local"=>"Other"))
+        @test status().state == :identity_mismatch
+        cd(dir) do
+            output = IOBuffer()
+            @test Ramure.cli(["status","julia"],output) == 0
+            text = String(take!(output))
+            @test occursin("identity_mismatch", text)
+            @test !occursin("redacted", text)
+        end
+    end
+end
+
+@testset "CI checks the active lock without running Pkg" begin
+    mktempdir() do root
+        dir = repo(root, "Consumer")
+        project = joinpath(dir, "Project.toml")
+        id = "3aaf2213-56a2-497e-b514-550494bce6d0"
+        text = read(project,String) * "\n[deps]\nLocal = \"$id\"\n"
+        write(project,text)
+        ci() = cd(() -> Ramure.cli(["check","--ci"], IOBuffer()), dir)
+        @test ci() == 0
+        file = joinpath(dir,"Manifest.toml")
+        lock = """
+        manifest_format = "2.0"
+        [[deps.Local]]
+        path = "../Local"
+        uuid = "$id"
+        version = "1.0.0"
+        """
+        write(file,lock)
+        @test_throws ArgumentError ci()
+        path = joinpath(mkdir(joinpath(root,"Local")), "Project.toml")
+        metadata = "name=\"Local\"\nuuid=\"$id\"\nversion=\"1.0.0\"\n"
+        write(path, replace(metadata,"1.0.0"=>"1.1.0"))
+        @test_throws ArgumentError ci()
+        write(path, replace(metadata,"Local"=>"Other"))
+        @test_throws ArgumentError ci()
+        write(path,metadata)
+        @test ci() == 0
+        write(project,text * "[sources.Local]\nurl=\"https://example.invalid/local\"\n")
+        @test_throws ArgumentError ci()
+        write(project,text * "[sources.Local]\npath=\".\"\n")
+        @test_throws ArgumentError ci()
+        write(project,text * "[sources.Local]\npath=\"../Local\"\n")
+        @test ci() == 0
+        @test read(file,String) == lock
+    end
+end
+
+@testset "Application workspace publication uses committed members and exact baseline tags" begin
+    mktempdir() do root
+        dir = repo(root,"Studio";app=true)
+        git(args...) = run(`git -C $dir $args`)
+        file = joinpath(dir,"Project.toml")
+        baseline = "[workspace]\nprojects = ['app']\n"
+        write(file,baseline)
+        git("commit","-qam","workspace")
+        git("update-ref","refs/heads/main","HEAD")
+        mkdir(joinpath(dir,"app"))
+        member = joinpath(dir,"app","Project.toml")
+        id = "69753279-d31a-4694-86b7-738cdc14fe06"
+        write(member,"name='Studio'\nuuid='$id'\nversion='1.1.0'\n")
+        manifest = """
+        version = "1.1.0"
+        [ramure]
+        kind = "application"
+        [deps]
+        Studio = "$id"
+        [compat]
+        Studio = "1.1"
+        [sources.Studio]
+        path = "app"
+        $baseline
+        """
+        write(file,manifest)
+        git("add",".")
+        git("commit","-qm","application")
+        matrix() = release_matrix("local";root=dir)
+        @test_throws ArgumentError matrix()
+        git("tag","v1.0.0","main")
+        @test only(matrix()).previous == v"1.0.0"
+        @test release_check(matrix())
+        write(member,replace(read(member,String),"1.1.0"=>"2.0.0"))
+        @test release_check(matrix()) # the draft is outside the proposed commit
+        git("commit","-qam","incompatible member")
+        @test_throws ArgumentError release_check(matrix())
+        write(member,replace(read(member,String),"2.0.0"=>"1.1.0"))
+        for path in ("../app","external/../app","other")
+            write(file,replace(manifest,"path = \"app\""=>"path = \"$path\""))
+            git("commit","-qam","invalid source")
+            @test_throws ArgumentError release_check(matrix())
+        end
+        git("tag","v1.0.1","main")
+        @test_throws ArgumentError matrix()
+    end
+end
+
+@testset "First Julia project on a tagged application" begin
+    mktempdir() do root
+        dir = repo(root, "Studio"; app=true)
+        git(args...) = run(`git -C $dir $args`)
+        file = joinpath(dir, "Project.toml")
+        git("rm", "-q", "Project.toml")
+        git("commit", "-qm", "standalone application")
+        git("update-ref", "refs/heads/main", "HEAD")
+        write(file, "version='1.1.0'\n[ramure]\nkind='application'\n")
+        git("add", "Project.toml")
+        git("commit", "-qm", "declare application")
+        matrix() = release_matrix("local"; root=dir)
+        @test_throws ArgumentError matrix()
+        git("tag", "v1.0.0", "main")
+        @test only(matrix()).previous == v"1.0.0"
+        @test release_check(matrix())
+        git("tag", "v1.0.1", "main")
+        @test_throws ArgumentError matrix()
+        write(file, "[ramure]\nkind='application'\n")
+        git("commit", "-qam", "missing version")
+        git("tag", "v1.2.0", "HEAD")
+        @test_throws ArgumentError Ramure.version_at(dir, "HEAD"; previous_application=true)
+    end
+end
+
+@testset "Workspace environments consume their own root package" begin
+    mktempdir() do root
+        dir = repo(root, "Example"; app=true)
+        git(args...) = run(`git -C $dir $args`)
+        file = joinpath(dir, "Project.toml")
+        id = "69753279-d31a-4694-86b7-738cdc14fe06"
+        write(file, "name='Example'\nuuid='$id'\nversion='1.0.0'\n[etendu]\n")
+        git("commit","-qam","base package")
+        git("update-ref","refs/heads/main","HEAD")
+        write(file, replace(read(file,String),"1.0.0"=>"1.1.0") * "[workspace]\nprojects=['dev']\n")
+        child = joinpath(mkdir(joinpath(dir,"dev")), "Project.toml")
+        function stage(uuid, compat; path="..", section="deps")
+            write(child, "[$section]\nExample='$uuid'\n[compat]\nExample='$compat'\n[sources.Example]\npath='$path'\n")
+            git("add",".")
+            git("commit","-qm","environment")
+            release_matrix("local";root=dir)
+        end
+        @test release_check(stage(id, "1.1"))
+        @test release_check(stage(id, "1.1"; section="weakdeps"))
+        @test_throws ArgumentError release_check(stage(id, "1.1"; path="../.."))
+        @test_throws ArgumentError release_check(stage(id, "2"))
+        @test_throws ArgumentError stage(replace(id, "06"=>"07"), "1")
+        write(file, read(file,String) * "[deps]\nExample='$id'\n[compat]\nExample='1'\n")
+        @test_throws ArgumentError stage(id, "1")
+    end
+end
+
+@testset "Script authoring preserves user files and dependency ownership" begin
+    mktempdir() do root
+        file = joinpath(root, "Project.toml")
+        original = "# Keep this comment\n[extras]\nTest = \"8dfed614-e22c-5e08-85e1-65c5234f0b40\""
+        write(file, original)
+        for name in ("../escape", "play.jl", "A\n", "aux", "LPT1", "a.b", "")
+            @test_throws ArgumentError create_target!(name; root)
+        end
+        @test_throws ArgumentError create_target!("sample"; root, expected="")
+        @test_throws ArgumentError create_target!("sample"; root, extras=["Missing"])
+        @test readdir(root) == ["Project.toml"]
+        path = create_target!("sample"; root, extras=["Test"], expected=original)
+        @test read_project(root).targets["sample"] == realpath(path)
+        @test startswith(read(file,String), original)
+        @test readdir(dirname(path)) == ["sample.jl"]
+        @test readchomp(`$(Base.julia_cmd()) --startup-file=no $path`) == "sample"
+        write(path,"user content")
+        saved = read(file,String)
+        @test_throws ArgumentError create_target!("Sample"; root)
+        @test read(path,String) == "user content"
+        write(joinpath(root,"scripts","other.jl"),"existing")
+        @test_throws ArgumentError create_target!("other"; root)
+        @test read(file,String) == saved
+        cd(root) do
+            io = IOBuffer()
+            Ramure.cli(["new","script","simulate"],io)
+            @test chomp(String(take!(io))) == read_project().targets["simulate"]
+        end
+    end
+    if Sys.isunix()
+        mktempdir() do root
+            write(joinpath(root,"Project.toml"),"[deps]\n")
+            symlink(mkdir(joinpath(root,"external")),joinpath(root,"scripts"))
+            @test_throws ArgumentError create_target!("example";root)
+            @test isempty(readdir(joinpath(root,"external")))
         end
     end
 end

@@ -6,9 +6,10 @@ Plan work across Julia packages in separate Git repositories. Ramure checks
 each repository's own integration branch and proposes a version for each
 deliverable. A game can ship a major release while a library ships a patch.
 
-**0.1 is read-only.** All checks use local data. No command fetches, stashes,
-changes branches, modifies project files, creates tags or pushes to a forge.
-A successful plan describes a point in time. Revalidate it before making changes.
+Version 0.1 ships read-only planning. Version 0.2
+adds explicit local checkout, integration and recovery. No command pushes,
+stashes or fetches. Previews use local tracking refs. A successful plan
+describes a point in time and must be revalidated before writing.
 
 ## Install
 
@@ -23,6 +24,19 @@ With Julia's app directory on your PATH, type `ramure --help`. To try the
 checkout without installing a shim, run `julia --project=. -m Ramure --help`.
 For the library, use `Pkg.add(url="https://github.com/Mirage-Interactive-Fr/Ramure.jl")`.
 
+### Standalone archives
+
+The Binaries workflow builds Linux and macOS archives for x86-64 and
+ARM64, plus Windows x86-64. Verify the archive against `SHA256SUMS`
+before unpacking it. Keep the bundle together and add its `bin` directory
+to PATH. Git and a compatible Julia installation are needed for development.
+
+A successful TagBot run selects a release published during that run.
+If several versions were released together, dispatch Binaries once for
+each tag. To recover an interrupted upload, rerun the failed publish job
+while the original build artifacts are available (three days). Existing
+files must match. A complete release is verified and left untouched.
+
 ## Inspect a project
 
 Run these commands from a project root.
@@ -33,10 +47,18 @@ ramure status julia
 ramure check --ci
 ```
 
-Git status reports the current commit, branch and working tree state.
+`ramure status` reports the current commit, branch and working tree state.
 The Julia diagnostic and CI check validate declared project settings,
 branch names and script paths without executing scripts. They do not resolve
-dependencies or verify runtime imports. Invalid input returns exit code 1.
+dependencies or execute package imports. `ramure status julia` also lists the
+manifest selected by Julia, each locked source and version, and the version
+declared by local checkouts. A mismatch or missing path requires review.
+Registry labels come from the manifest and do not verify registry contents. Invalid input returns exit code 1.
+
+When a manifest is present, `ramure check --ci` rejects missing local packages,
+identity or version mismatches, and direct source declarations that would
+redirect local dependencies. Projects without a manifest can still validate
+their settings. The check never runs Pkg or modifies the lock.
 
 Optional settings live in the project's existing `Project.toml`.
 
@@ -46,11 +68,14 @@ schema = 1
 kind = "package"
 integration_line = "dev"
 publication_line = "main"
+maintenance_suffix = "dev"
+work_prefixes = ["feature/", "fix/", "bugfix/", "hotfix/", "work/"]
 
 [ramure.targets.play]
 script = "scripts/play.jl"
 ```
 
+The suffix and prefixes describe branch roles for clients. Coordinated work always uses `feature/`.
 Paths must resolve to files inside the project. Without an explicit kind,
 the default is `package`, or `application` when an `[etendu]` table exists.
 
@@ -104,3 +129,218 @@ register it. TagBot tags the registered commit. CI runs the project's own
 `ramure check --ci` alongside tests on Linux, macOS and Windows.
 
 Distributed under the [European Union Public Licence 1.2](LICENSE).
+
+## Coordinated work
+
+Declare a feature once in a trusted workspace Project.toml. The workspace may
+sit outside all source checkouts. Refer to it with `RAMURE_WORKSPACE` when
+launching from a different directory.
+
+```toml
+[ramure.repositories.Physics]
+path = "./Physics"
+origin = "https://example.org/studio/Physics.jl.git"
+
+[ramure.repositories.Game]
+path = "./Game"
+origin = "https://example.org/studio/Game.jl.git"
+
+[ramure.features.navigation]
+members = ["Game", "Physics"]
+
+[ramure.features.navigation.depends_on]
+Game = ["Physics"]
+```
+
+```sh
+ramure checkout navigation --dry-run
+ramure checkout navigation
+```
+
+The second command contacts each origin and changes the listed checkouts
+in dependency order. A project without a repository inventory defaults to
+its own checkout. Dependencies never extend the member list. A missing
+member, dependency cycle or dirty tree blocks the group. Run only on trusted
+repositories with trusted Git settings and hooks.
+
+After committing the work, use the library to inspect candidate commits and
+approve integration. Supply a function that tests the exact candidates and
+returns true on success.
+
+```julia
+using Ramure
+members = feature_members("navigation")
+integrate!("navigation", members; validate=qualify_candidates)
+```
+
+The callback receives one dictionary per member with keys including
+`root`, `base`, `tip` and `candidate`. Run candidate tests in isolation.
+The integration branch must be free in every worktree. Only the local
+integration refs move. Each update checks both expected heads under Git
+locks. Other programs do not honor Ramure's cooperative locks.
+
+Git has no transaction spanning repositories. If interrupted, inspect
+`operation_status(first(members).first)` and use `ramure resume navigation`
+with the same workspace. Ramure recognizes a candidate already applied even
+if the process stopped before recording it. A changed head or dirty worktree
+blocks replay. The first member's common Git directory holds the journal.
+After a hard crash inspect any remaining ramure.lock and its owner before
+manual recovery. No rollback or force update is attempted.
+
+## Script environments
+
+Create a script with `ramure new script simulate`, then edit
+`scripts/simulate.jl` and run `ramure run simulate`. To enable an existing
+extra such as Test, use `ramure new script verify Test`. The command appends
+a target to Project.toml and preserves existing text. It refuses to replace
+a script or target. Creating the script requires hard link support. Editors
+can call `create_target!("simulate"; root, expected=project_text)` to reject
+a stale view. The script and project are separate filesystem operations.
+After an abrupt shutdown, check both before retrying.
+
+Use the main project's UUID and compatibility entries. A target can activate
+additional names already in `[extras]` or `[weakdeps]`. For example, this
+repository runs its suite with `ramure run test`.
+
+```toml
+[ramure.targets.test]
+script = "test/runtests.jl"
+extras = ["Test"]
+```
+
+The runner reads the applicable versioned or workspace manifest, normalizes
+local paths and rejects resolution changes to shared dependencies. Instantiate
+a workspace first. For a standalone package without a manifest, Ramure resolves
+a temporary baseline. The generated environment is removed when execution
+ends. It lives under `.ramure/env` if ignored by Git, otherwise under the system
+temporary directory. Installed packages and compilation caches follow Julia's
+depot settings. Only run trusted projects. A script can activate a different
+environment or start its own child processes.
+
+Use `RAMURE_JULIA` to select an installed Julia executable of the same minor
+version. To inspect the environment without starting the target script, use
+`with_target("test") do dir, path` with a callback that consumes the paths
+before returning.
+
+An editor can call `prepare_target!(scratch, "test"; root)` from a separate
+Julia process. Pass a new private empty directory. The result gives
+`environment` (the `target` subdirectory) and `script` (the original file).
+Start Julia with that environment only after preparation succeeds. Keep the
+directory until the script exits and remove it on success, error or cancellation.
+Ramure refuses to reuse a populated directory.
+
+## Isolated sessions
+
+Use `ramure checkout navigation --isolated` to leave the usual directories in
+place. The session returns worktree paths under `~/.julia/dev/.ramure/`.
+A second call checks ownership before reuse. An unrelated directory, a branch
+occupied elsewhere, an incomplete Git operation or dirty files block the
+checkout. Worktrees are never discarded automatically.
+
+From a member's usual project directory, set `RAMURE_WORKSPACE` to the
+coordinator directory if it is separate. Preview the worktree destinations,
+then inspect the UUID-to-path mapping and run the isolated script.
+
+```sh
+ramure checkout navigation --isolated --dry-run
+ramure checkout navigation --isolated
+ramure status julia --session navigation
+ramure run --session navigation play
+```
+
+The last two commands reopen an existing session without fetching or
+switching. They accept local edits and fail if a member is absent, belongs
+to another repository, or is on the wrong branch. The status mapping
+describes the session sources. Target resolution additionally checks the
+generated manifest. Set `RAMURE_SESSION_PARENT` consistently to use a
+different existing parent directory.
+
+```julia
+using Ramure
+session = open_session!("navigation")
+sources = session_sources(session)  # package UUID => canonical worktree path
+run_target("play"; root=last(session.members).first, session)
+```
+
+The example assumes the last member declares the play target. Pkg resolves
+the selected member paths, including packages from nested Julia workspaces.
+A shared dependency resolving to a different source or version prevents
+launch. Use a new Julia process when switching sessions.
+
+If a reviewed local integration branch is ahead of its remote, the Julia API
+can open an isolated worktree at that exact local commit. Supply both full
+commit IDs from your review. Use the same values for preview and execution.
+
+```julia
+members = [directory => origin]
+pins = Dict(origin => (reviewed_remote_commit => reviewed_local_commit))
+rows = open_session!("navigation", members; reviewed_bases=pins, dry_run=true)
+session = open_session!("navigation", members; reviewed_bases=pins)
+```
+
+The live remote, tracking ref and local branch must match the review, and
+the local commit must descend from the remote commit. This operation never
+publishes the local commits. Synchronize the integration branch before
+integrating any feature.
+
+## Release matrix
+
+Ramure accepts workspace-based release plans. Choices
+use package names. They are stored locally under Git metadata and can be
+overridden for a preview with `release_matrix("navigation"; choices=...)`.
+
+```sh
+ramure plan publish navigation
+ramure release set navigation Game 2.0.0
+ramure release set navigation Physics patch
+ramure release check navigation
+```
+
+The matrix compares the current publication commit to the integrated
+Project.toml. A version entered by hand must increase and agree with the
+prepared project version. Blockers include dependency UUID disagreement,
+missing or incompatible bounds among members, tags and development paths.
+A proposal never rewrites another package's compatibility entries.
+
+An application can include packages from its Julia `[workspace]`. A local
+source must point to a declared member committed in the same tree. Ramure
+checks the member's name, UUID and version against the application's
+dependencies and checks the members' dependencies against the release group.
+External development paths and revision overrides block publication.
+
+The integrated root needs a version. If the previous application commit
+lacked a root Project.toml, or its workspace had neither a root version
+nor a UUID, exactly one stable `vX.Y.Z` tag
+on its publication commit supplies the baseline. A tag on another branch
+still counts towards the minimum next version.
+
+An interactive client can pass the displayed rows back to Ramure. The
+following edit fails if another client changed the matrix while it was
+open. Refresh the display before asking the user to retry.
+
+```julia
+rows = release_matrix("navigation"; root)
+set_release!(root, "navigation", "Game", "2.0.0"; expected=rows)
+```
+
+The lock serializes edits to the choices for this feature. Git operations
+remain independent. Publication checks the branch tips again.
+
+`ramure integrate navigation --test` and `ramure publish navigation --test`
+execute project tests in disposable clones of the candidate commits. Use
+only on trusted code. The built-in tests run each package separately. For
+cross-project qualification pass a validator to `integrate!` or `publish!`
+that resolves and tests all candidate packages together. Publication requires
+both release branches to be unoccupied. Updates are local. Registry tags are
+deferred to TagBot. For standalone products `publish!(name; validate,
+tag_mode=:local)` creates local tags as part of the per-repository transaction.
+
+For mixed groups, copy the product pin from `ramure release check navigation`
+and run `ramure publish navigation --test --product-tags --expect PIN`.
+This creates local tags only for applications. Without `--product-tags`
+use the registry pin. Ramure checks the reviewed commits, versions, origins,
+membership and tag policy again after testing and before moving any branch.
+If the process stops after writing the publication journal, use
+`ramure resume publication navigation --expect PIN` with the original pin.
+This resumes the qualified commits and checks membership and origins.
+Each repository is updated separately, so a partially applied group is possible.
