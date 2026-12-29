@@ -334,6 +334,12 @@ end
                     ["integrate","example","--test","--isolated","--expect","stale"],out)
                 @test integrate!("example",session.members;validate=Returns(true),expected=pin)["complete"]
                 @test Ramure.cli(["resume","example","--isolated","--expect",pin],out) == 0
+                review = push_review("example",:integrate;isolated=true)
+                @test only(review.rows).state == :pending
+                @test_throws ArgumentError push_review("example",:publish;isolated=true)
+                pushed = push_group!("example",:integrate;isolated=true,expected=review.pin)
+                @test only(pushed.rows).state == :sent
+                @test Ramure.git(origin,"rev-parse","dev") == Ramure.headref(dest,"dev")
                 run(`git -C $dest switch -q --detach`)
                 @test_throws ArgumentError session_context("example")
             end
@@ -486,6 +492,39 @@ end
         @test Ramure.git(game,"tag") == "v2.0.0"
         @test Ramure.git(libs,"tag") == (mode == :local ? "v0.5.3" : "")
         @test Ramure.headref(libs,"main") == Ramure.headref(libs,"dev")
+        @test Ramure.destination_label("https://user:token@example.org/a.git?key=secret") == "example.org/a.git"
+        @test Ramure.destination_label("git@example.org:a.git") == "example.org:a.git"
+        # A stale review or a different push URL must block the whole group.
+        preview = push_review("nav",:publish;root)
+        @test all(r -> r.state == :pending, preview.rows)
+        send(pin) = push_group!("nav",:publish;root,expected=pin)
+        @test_throws ArgumentError send("wrong")
+        remote_head(p,ref) = Ramure.git(p*".git","rev-parse",ref)
+        run(`git -C $game remote set-url --push origin $libs`)
+        @test_throws ArgumentError send(preview.pin)
+        run(`git -C $game config --unset remote.origin.pushurl`)
+        run(`git -C $game config remote.origin.mirror true`)
+        @test_throws ArgumentError send(preview.pin)
+        run(`git -C $game config --unset remote.origin.mirror`)
+        @test remote_head(libs,"main") != done
+        # Simulate interruption after the first repository.
+        firstrow = first(preview.rows)
+        @test firstrow.path == realpath(libs)
+        specs = [done * ":" * first(u) for u in firstrow.updates]
+        run(`git -C $libs push -q --atomic origin $specs`)
+        partial = push_review("nav",:publish;root)
+        @test partial.pin == preview.pin
+        @test [r.state for r in partial.rows] == [:sent,:pending]
+        @test remote_head(game,"main") == before
+        withenv("RAMURE_WORKSPACE"=>root) do
+            output = IOBuffer()
+            @test Ramure.cli(["plan","push","publish","nav"],output) == 0
+            @test occursin(preview.pin,String(take!(output)))
+            @test Ramure.cli(["push","publish","nav","--expect",preview.pin],output) == 0
+        end
+        @test all(r -> r.state === :sent,send(preview.pin).rows)
+        @test remote_head(game,"main") == remote_head(game,"dev") == remote_head(game,"v2.0.0")
+        @test Ramure.git(libs*".git","tag") == (mode === :local ? "v0.5.3" : "")
         @test resume_publication!("nav";root)["complete"]
         withenv("RAMURE_WORKSPACE"=>root) do
             @test_throws ArgumentError Ramure.cli(["resume","publication","nav","--expect","wrong"],IOBuffer())
