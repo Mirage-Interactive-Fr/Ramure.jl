@@ -241,6 +241,44 @@ end
     end
 end
 
+@testset "reviewed local commits are limited to isolated preparation" begin
+    mktempdir() do parent
+        root = repo(parent, "Library")
+        origin = root * ".git"
+        run(`git clone -q --bare $root $origin`)
+        run(`git -C $root remote set-url origin $origin`)
+        group = [root => origin]
+        upstream = inspect_repo(root).head
+        run(`git -C $root commit --allow-empty -qm local`)
+        local_tip = inspect_repo(root).head
+        pins = Dict(origin => (upstream => local_tip))
+        preview(pin) = open_session!("example",group; parent,reviewed_bases=pin,dry_run=true)
+        @test_throws ArgumentError plan_checkout("example",group)
+        @test_throws ArgumentError preview(Dict())
+        @test_throws ArgumentError preview(Dict("other" => (upstream => local_tip)))
+        @test_throws ArgumentError preview(Dict(origin => (upstream => upstream)))
+        @test only(preview(pins)).base == local_tip
+        @test !ispath(joinpath(parent,".ramure"))
+        @test isempty(Ramure.git(root,"branch","--list","feature/example"))
+        run(`git -C $root push -q origin HEAD:refs/heads/another`)
+        run(`git -C $origin update-ref refs/heads/dev $local_tip $upstream`)
+        @test_throws ArgumentError preview(pins)
+        run(`git -C $origin update-ref refs/heads/dev $upstream $local_tip`)
+        session = open_session!("example",group; parent,reviewed_bases=pins)
+        @test inspect_repo(first(only(session.members))).head == local_tip
+        @test only(preview(pins)).action == :current
+        @test_throws ArgumentError plan_checkout("example",session.members)
+        @test_throws ArgumentError integrate!("example",session.members;validate=Returns(true))
+        @test inspect_repo(root).head == local_tip
+        @test Ramure.git(origin,"rev-parse","dev") == upstream
+        run(`git -C $root update-ref refs/remotes/origin/dev $local_tip`)
+        @test_throws ArgumentError preview(pins)
+        sibling = Ramure.git(root,"commit-tree","HEAD^{tree}","-p",upstream,"-m","peer")
+        run(`git -C $root update-ref refs/remotes/origin/dev $sibling`)
+        @test_throws ProcessFailedException preview(Dict(origin => (sibling => local_tip)))
+    end
+end
+
 @testset "mixed product and package releases" for mode in (:local,:product)
     mktempdir() do root
         libs = repo(root, "Lib")

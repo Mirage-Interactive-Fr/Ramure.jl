@@ -48,9 +48,17 @@ end
 Prepare linked Git worktrees. A retry recognizes matching sessions, never resets
 a checkout and refuses unrelated occupants. Each destination is stable for the
 same feature and set of repositories. No worktree is automatically removed.
+Use dry_run=true to inspect the checked rows without writing. An optional
+reviewed_bases dictionary maps each reviewed origin URL to a pair of full
+remote and local integration commit IDs. Only local descendants are accepted.
+The ordinary checkout, integration and publication policies remain unchanged.
 """
-function open_session!(name, members=feature_members(name); parent=joinpath(homedir(), ".julia", "dev"))
+function open_session!(name, members=feature_members(name); parent=joinpath(homedir(), ".julia", "dev"),
+                       reviewed_bases=Dict(), dry_run=false)
     group = collect(members)
+    pins = Dict{String,Pair{String,String}}(reviewed_bases)
+    all(key -> count(m -> last(m) == key, group) == 1, keys(pins)) ||
+        invalid("Each reviewed base must identify exactly one origin")
     session = session_for(name, group, parent)
     verify_directory(session.directory)
     function preflight()
@@ -59,16 +67,18 @@ function open_session!(name, members=feature_members(name); parent=joinpath(home
             existing = existing_session_member(dest, root, name)
             push!(selected, (existing ? dest : root) => origin)
         end
-        rows = plan_checkout(name, selected)
+        rows = _checkout_rows(name, selected, pins)
         for (r, (dest, origin)) in zip(rows, session.members)
             r.action == :current && r.root != realpath_if_present(dest) &&
                 invalid("Feature is already open in the original checkout")
             p = read_project(r.root)
-            verify_origin(r.root, origin, p.integration, r.base, r.branch, r.tip)
+            remote_base = haskey(pins, origin) ? first(pins[origin]) : r.base
+            verify_origin(r.root, origin, p.integration, remote_base, r.branch, r.tip)
         end
         return rows
     end
     rows = preflight()
+    dry_run && return rows
     return with_locks(group) do
         verify_directory(session.directory)
         rows == preflight() || invalid("Session plan changed")

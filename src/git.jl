@@ -33,7 +33,7 @@ function check_branch(root, branch)
     git(root, "check-ref-format", "refs/heads/$branch")
 end
 
-function checkout_row(p, branch, origin)
+function checkout_row(p, branch, origin; reviewed=nothing)
     r = inspect_repo(p.root)
     check_branch(p.root, p.publication)
     r.root == p.root || invalid("Expected repository root: $(p.root)")
@@ -57,8 +57,15 @@ function checkout_row(p, branch, origin)
     localref(name) = get(refs, "refs/heads/$name", "")
     remote(name) = get(refs, "refs/remotes/origin/$name", "")
     base = localref(p.integration)
-    !isempty(base) && base == remote(p.integration) ||
-        invalid("Missing or unsynchronized $(p.integration) in $(p.root)")
+    tracked = remote(p.integration)
+    if isnothing(reviewed)
+        !isempty(base) && base == tracked ||
+            invalid("Missing or unsynchronized $(p.integration) in $(p.root)")
+    else
+        !isempty(base) && !isempty(tracked) && reviewed == (tracked => base) ||
+            invalid("Reviewed integration revisions changed at $(p.root)")
+        git(r.root, "merge-base", "--is-ancestor", tracked, base)
+    end
     for item in split(git(r.root, "worktree", "list", "--porcelain", "-z"), '\0')
         if item == "branch refs/heads/$branch" && r.branch != branch
             invalid("Feature already checked out in another worktree")
@@ -86,7 +93,9 @@ Inspect an explicit iterable of repository path => expected origin URL pairs.
 Require local integration refs to match the last known origin refs. Existing
 features must contain the current base. Returns suggestions, never writes.
 """
-function plan_checkout(feature::AbstractString, members)
+plan_checkout(feature::AbstractString, members) = _checkout_rows(feature, members, Dict())
+
+function _checkout_rows(feature, members, reviewed_bases)
     isempty(feature) && invalid("Missing feature name")
     startswith(feature, "feature/") && invalid("Pass the feature name without feature/")
     rows = Checkout[]
@@ -96,7 +105,7 @@ function plan_checkout(feature::AbstractString, members)
         common = realpath(git(p.root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
         common in seen && invalid("Duplicate repository: $(p.root)")
         push!(seen, common)
-        push!(rows, checkout_row(p, "feature/$feature", origin))
+        push!(rows, checkout_row(p, "feature/$feature", origin; reviewed=get(reviewed_bases, origin, nothing)))
     end
     isempty(rows) && invalid("No repositories requested")
     return rows
