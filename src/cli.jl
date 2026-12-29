@@ -41,6 +41,7 @@ function cli(args, io)
         for name in sort!(collect(keys(p.targets)))
             println(io, name, " ", relpath(p.targets[name], p.root))
         end
+        args == ["check", "--ci"] && check_julia(p.root)
         println(io, "Project settings valid")
         if args == ["status", "julia"]
             report = julia_status(p.root)

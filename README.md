@@ -42,6 +42,11 @@ manifest selected by Julia, each locked source and version, and the version
 declared by local checkouts. A mismatch or missing path requires review.
 Registry labels come from the manifest and do not verify registry contents. Invalid input returns exit code 1.
 
+When a manifest is present, `ramure check --ci` rejects missing local packages,
+identity or version mismatches, and direct source declarations that would
+redirect local dependencies. Projects without a manifest can still validate
+their settings. The check never runs Pkg or modifies the lock.
+
 Optional settings live in the project's existing `Project.toml`.
 
 ```toml
