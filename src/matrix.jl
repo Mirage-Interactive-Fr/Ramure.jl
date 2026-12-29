@@ -72,9 +72,58 @@ function check_version_floor(root, previous, proposed, report)
     end
 end
 
-function version_at(root, oid)
+function version_at(root, oid; previous_application=false)
     data = TOML.parse(git(root, "show", oid * ":Project.toml"))
+    if !haskey(data,"version")
+        previous_application && haskey(data,"workspace") && !haskey(data,"uuid") ||
+            invalid("Missing version at $oid")
+        tags = split(git(root,"tag","--points-at",oid,"--list","v*"), '\n'; keepempty=false)
+        releases = filter(t -> occursin(r"^v[0-9]+\.[0-9]+\.[0-9]+$",t),tags)
+        length(releases) == 1 || invalid("Expected one exact stable application tag at $oid")
+        return data, version_number(String(only(releases)[2:end]))
+    end
     return data, version_number(data["version"])
+end
+
+# Read internal applications from the integrated tree, never the active worktree.
+function release_documents(row, project)
+    docs = Dict(""=>project)
+    row.kind == :application || return docs
+    paths = get(table(project,"workspace"),"projects",String[])
+    paths isa AbstractVector || invalid("Expected workspace projects")
+    for path in paths
+        path isa String && !isabspath(path) && !occursin(r"[:\\]",path) &&
+            all(part -> !(part in ("",".","..")),split(path,'/')) ||
+            invalid("Invalid release workspace path")
+        haskey(docs,path) && invalid("Duplicate workspace member $path")
+        file = path * "/Project.toml"
+        item = git(row.root,"ls-tree",row.tip,"--",":(literal)" * file)
+        occursin(r"^100(644|755) blob ",item) || invalid("Missing committed project at $file")
+        docs[path] = TOML.parse(git(row.root,"show",row.tip * ":" * file))
+    end
+    return docs
+end
+
+function internal_source(docs, directory, data, dep, source)
+    path = get(source,"path",nothing)
+    path isa String && !isempty(path) && length(source)==1 && !isabspath(path) &&
+        !occursin(r"[:\\]",path) || return false
+    parts = isempty(directory) ? String[] : String.(split(directory,'/'))
+    descending = false
+    for part in split(path,'/')
+        if part == ".."
+            (descending || isempty(parts)) && return false
+            pop!(parts)
+        elseif !(part in ("","."))
+            descending = true
+            push!(parts,part)
+        end
+    end
+    target = join(parts,"/")
+    !isempty(target) && target != directory && haskey(docs,target) || return false
+    member = docs[target]
+    id = get(table(data,"deps"),dep,nothing)
+    return id isa String && get(member,"name",nothing)==dep && get(member,"uuid",nothing)==id
 end
 
 function matrix_row(root, choices)
@@ -84,7 +133,7 @@ function matrix_row(root, choices)
     check_branch(root, mainline)
     base, tip = headref(root, mainline), headref(root, dev)
     git(root, "merge-base", "--is-ancestor", base, tip)
-    old, previous = version_at(root, base)
+    old, previous = version_at(root, base; previous_application=project.kind == :application)
     new, prepared = version_at(root, tip)
     get(new,"uuid", nothing) == get(old,"uuid",nothing) || invalid("Changed package identity")
     get(new,"name", project.name) == project.name || invalid("Unexpected project name")
@@ -103,10 +152,6 @@ function matrix_row(root, choices)
         base == tip && push!(blockers, "No integrated work")
         check_version_floor(root, previous, proposed, message -> push!(blockers, message))
         proposed == prepared || push!(blockers, "Prepare version $proposed on $dev (currently $prepared)")
-        for (dep, source) in table(new, "sources")
-            (haskey(source,"path") || haskey(source,"rev")) &&
-                push!(blockers, "Development source for $dep")
-        end
     end
     return ReleaseRow(root, project.name, project.kind, dev, mainline, base, tip, previous, prepared,
                       proposed, action, blockers), (action == "none" ? old : new)
@@ -145,22 +190,55 @@ function release_matrix(name; root=get(ENV,"RAMURE_WORKSPACE",pwd()), choices=Di
     end
     for row in rows
         row.action == "none" && continue
-        data = metadata[row.name]
-        for dep in rows
-            deps = table(data, "deps")
-            weak = table(data, "weakdeps")
-            (haskey(deps, dep.name) || haskey(weak, dep.name)) || continue
-            id = get(deps, dep.name, get(weak, dep.name, nothing))
-            id == get(metadata[dep.name], "uuid", nothing) || invalid("UUID mismatch: $(dep.name)")
-            haskey(deps,dep.name) && push!(edges[row.name],dep.name)
-            spec = get(table(data,"compat"), dep.name, nothing)
-            if isnothing(spec) || !(dep.proposed in Pkg.Types.semver_spec(spec))
-                push!(row.blockers, "Check compat for $(dep.name) $(dep.proposed)")
+        docs = release_documents(row,metadata[row.name])
+        for (directory,data) in sort!(collect(docs);by=first)
+            for (dep,source) in sort!(collect(table(data,"sources"));by=first)
+                source isa AbstractDict || invalid("Expected source table for $dep")
+                if haskey(source,"rev") || haskey(source,"path") && !internal_source(docs,directory,data,dep,source)
+                    push!(row.blockers, "Development source for $dep")
+                end
             end
+            check_release_edges!(row,rows,data,edges,metadata,docs)
         end
+        unique!(edges[row.name])
     end
     sorted = toposort([r.name for r in rows], edges)
     return [only(filter(r -> r.name == key, rows)) for key in sorted]
+end
+
+function check_release_edges!(row,rows,data,edges,metadata,docs)
+    deps = table(data,"deps")
+    weak = table(data,"weakdeps")
+    compat = table(data,"compat")
+    internal = Set{String}()
+    for (path,member) in sort!(collect(docs);by=first)
+        isempty(path) && continue
+        name = get(member,"name",nothing)
+        isnothing(name) && continue
+        name in internal && invalid("Duplicate workspace project $name")
+        push!(internal,name)
+        id = get(deps,name,get(weak,name,nothing))
+        isnothing(id) && continue
+        id == get(member,"uuid",nothing) || invalid("Workspace UUID mismatch: $name")
+        spec = get(compat,name,nothing)
+        if isnothing(spec) || !(version_number(member["version"]) in Pkg.Types.semver_spec(spec))
+            push!(row.blockers,"Check workspace compat for $name")
+        end
+    end
+    for dep in rows
+        id = get(deps,dep.name,get(weak,dep.name,nothing))
+        isnothing(id) && continue
+        if dep.name in internal
+            dep.name == row.name || invalid("Ambiguous workspace dependency: $(dep.name)")
+            continue
+        end
+        id == get(metadata[dep.name],"uuid",nothing) || invalid("UUID mismatch: $(dep.name)")
+        haskey(deps,dep.name) && push!(edges[row.name],dep.name)
+        spec = get(compat,dep.name,nothing)
+        if isnothing(spec) || !(dep.proposed in Pkg.Types.semver_spec(spec))
+            push!(row.blockers,"Check compat for $(dep.name) $(dep.proposed)")
+        end
+    end
 end
 
 """Reject a blocked or empty release plan."""

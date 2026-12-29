@@ -395,3 +395,51 @@ end
         @test read(file,String) == lock
     end
 end
+
+@testset "Application workspace publication uses committed members and exact baseline tags" begin
+    mktempdir() do root
+        dir = repo(root,"Studio";app=true)
+        git(args...) = run(`git -C $dir $args`)
+        file = joinpath(dir,"Project.toml")
+        baseline = "[workspace]\nprojects = ['app']\n"
+        write(file,baseline)
+        git("commit","-qam","workspace")
+        git("update-ref","refs/heads/main","HEAD")
+        mkdir(joinpath(dir,"app"))
+        member = joinpath(dir,"app","Project.toml")
+        id = "69753279-d31a-4694-86b7-738cdc14fe06"
+        write(member,"name='Studio'\nuuid='$id'\nversion='1.1.0'\n")
+        manifest = """
+        version = "1.1.0"
+        [ramure]
+        kind = "application"
+        [deps]
+        Studio = "$id"
+        [compat]
+        Studio = "1.1"
+        [sources.Studio]
+        path = "app"
+        $baseline
+        """
+        write(file,manifest)
+        git("add",".")
+        git("commit","-qm","application")
+        matrix() = release_matrix("local";root=dir)
+        @test_throws ArgumentError matrix()
+        git("tag","v1.0.0","main")
+        @test only(matrix()).previous == v"1.0.0"
+        @test release_check(matrix())
+        write(member,replace(read(member,String),"1.1.0"=>"2.0.0"))
+        @test release_check(matrix()) # the draft is outside the proposed commit
+        git("commit","-qam","incompatible member")
+        @test_throws ArgumentError release_check(matrix())
+        write(member,replace(read(member,String),"2.0.0"=>"1.1.0"))
+        for path in ("../app","external/../app","other")
+            write(file,replace(manifest,"path = \"app\""=>"path = \"$path\""))
+            git("commit","-qam","invalid source")
+            @test_throws ArgumentError release_check(matrix())
+        end
+        git("tag","v1.0.1","main")
+        @test_throws ArgumentError matrix()
+    end
+end
