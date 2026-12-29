@@ -211,3 +211,31 @@ function julia_status(root=pwd())
     end
     return (; manifest=file, entries)
 end
+
+"""Reject stale path dependencies and conflicting source declarations in CI."""
+function check_julia(root=pwd())
+    report = julia_status(root)
+    isnothing(report.manifest) && return report
+    data = TOML.parsefile(joinpath(root, "Project.toml"))
+    sources = table(data, "sources")
+    problems = String[]
+    for row in report.entries
+        if row.source == :path && row.state != :matched
+            push!(problems, "$(row.name) $(row.state) (locked=$(row.locked), checkout=$(row.actual))")
+        end
+        haskey(sources, row.name) || continue
+        get(table(data, "deps"), row.name, nothing) == row.uuid || continue
+        source = table(sources, row.name)
+        if haskey(source, "path")
+            expected = joinpath(root, source["path"])
+            if row.source != :path || !isdir(expected) || !isdir(row.path) ||
+                    realpath(expected) != realpath(row.path)
+                push!(problems, "$(row.name) declared path differs from manifest")
+            end
+        elseif haskey(source, "url") && row.source == :path
+            push!(problems, "$(row.name) remote source overrides local path on resolution")
+        end
+    end
+    isempty(problems) || invalid(join(problems, "\n"))
+    return report
+end

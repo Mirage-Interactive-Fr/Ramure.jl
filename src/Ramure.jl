@@ -7,7 +7,7 @@ using TOML
 import Pkg
 using SHA: sha256
 using FileWatching.Pidfile: mkpidlock
-export julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
+export check_julia, julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
 export feature_members, checkout!, integrate!, resume!, operation_status
 export release_matrix, release_check, set_release!, publish!, resume_publication!
 export open_session!, session_sources

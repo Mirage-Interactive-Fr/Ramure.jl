@@ -316,3 +316,40 @@ end
         end
     end
 end
+
+@testset "CI checks the active lock without running Pkg" begin
+    mktempdir() do root
+        dir = repo(root, "Consumer")
+        project = joinpath(dir, "Project.toml")
+        id = "3aaf2213-56a2-497e-b514-550494bce6d0"
+        text = read(project,String) * "\n[deps]\nLocal = \"$id\"\n"
+        write(project,text)
+        ci() = cd(() -> Ramure.cli(["check","--ci"], IOBuffer()), dir)
+        @test ci() == 0
+        file = joinpath(dir,"Manifest.toml")
+        lock = """
+        manifest_format = "2.0"
+        [[deps.Local]]
+        path = "../Local"
+        uuid = "$id"
+        version = "1.0.0"
+        """
+        write(file,lock)
+        @test_throws ArgumentError ci()
+        path = joinpath(mkdir(joinpath(root,"Local")), "Project.toml")
+        metadata = "name=\"Local\"\nuuid=\"$id\"\nversion=\"1.0.0\"\n"
+        write(path, replace(metadata,"1.0.0"=>"1.1.0"))
+        @test_throws ArgumentError ci()
+        write(path, replace(metadata,"Local"=>"Other"))
+        @test_throws ArgumentError ci()
+        write(path,metadata)
+        @test ci() == 0
+        write(project,text * "[sources.Local]\nurl=\"https://example.invalid/local\"\n")
+        @test_throws ArgumentError ci()
+        write(project,text * "[sources.Local]\npath=\".\"\n")
+        @test_throws ArgumentError ci()
+        write(project,text * "[sources.Local]\npath=\"../Local\"\n")
+        @test ci() == 0
+        @test read(file,String) == lock
+    end
+end
