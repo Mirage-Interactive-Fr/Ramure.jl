@@ -565,7 +565,11 @@ limit each Julia test process group to ten minutes, including resolution
 and compilation. The default is unlimited. A nonzero limit requires GNU
 `timeout` or `gtimeout` and supports up to 86400 seconds. After five seconds
 of grace the timer forces termination. A timed-out instance fails and the
-remaining jobs continue. The CLI writes each completed result immediately.
+remaining jobs continue. The CLI prints `running` before preparing each snapshot
+and reports the child process duration in milliseconds when it finishes.
+This duration excludes snapshot preparation. A running line alone does not
+confirm completion. Julia callers can pass `started` and `progress` callbacks
+to `run_battery` to distinguish starts from final results.
 
 To repeat selected cells, keep the same group, instances and local edit policy.
 Use `ramure plan test qualification default bounds --only Sample:bounds` with a real
