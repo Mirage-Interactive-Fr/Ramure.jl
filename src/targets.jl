@@ -176,7 +176,7 @@ function prepare_target!(scratch::AbstractString, name; root=pwd(), session=noth
     isdir(scratch) && !islink(scratch) && isempty(readdir(scratch)) ||
         invalid("Target preparation requires a private empty directory")
     scratch = realpath(scratch)
-    selected = isnothing(session) ? Dict{String,String}() : session_sources(session)
+    selected = isnothing(session) ? Dict{String,String}() : checked_session_sources(session)
     p = read_project(root)
     haskey(p.targets, name) || invalid("Unknown target: $name")
     project = joinpath(p.root, "Project.toml")

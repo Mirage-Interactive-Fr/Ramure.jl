@@ -99,9 +99,12 @@ function cli(args, io)
     elseif length(args) == 4 && args[1:3] == ["status","julia","--session"]
         context = session_context(args[4])
         println(io, "Project ", context.root)
-        for (uuid,source) in sort!(collect(session_sources(context.session)); by=first)
+        report = session_status(context.session)
+        println(io,"Workspace ",report.state," ",something(report.manifest,""))
+        for (uuid,source) in sort!(collect(report.sources); by=first)
             println(io, uuid, " ", source)
         end
+        isempty(report.problems) || invalid(join(report.problems,"\n"))
     elseif args == ["fetch"] || args == ["plan","sync"] || (length(args) == 3 && args[1:2] == ["sync","--expect"])
         plan = first(args) == "fetch" ? fetch_updates!() : first(args) == "sync" ? sync_branch!(;expected=args[3]) : sync_status()
         println(io,plan.state," ",plan.branch," ",plan.upstream," ahead=",plan.ahead," behind=",plan.behind)

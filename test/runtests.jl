@@ -405,11 +405,28 @@ end
                 locked = Ramure.identities(Ramure.manifest_data(lockfile))
                 @test locked[peerid][3] == realpath(peer)
                 @test locked[uuid][3] == realpath(dest)
+                @test session_status(session).state === :matched
+                saved = read(lockfile,String)
+                redirected = replace(saved,realpath(dest)=>realpath(root))
+                @test redirected != saved
+                write(lockfile,redirected)
+                @test session_status(session).state === :mismatch
+                @test_throws "expected" Ramure.cli(["status","julia","--session","example"],IOBuffer())
+                @test_throws "expected" Ramure.checked_session_sources(session)
+                @test read(lockfile,String) == redirected
+                other = mkdir(joinpath(source,"PeerCopy"))
+                cp(joinpath(peer,"Project.toml"),joinpath(other,"Project.toml"))
+                write(lockfile,replace(saved,realpath(peer)=>realpath(other)))
+                @test any(occursin("Peer declared path differs",p) for p in session_status(session).problems)
+                write(lockfile,replace(saved,realpath(peer)=>joinpath(source,"missing")))
+                @test any(occursin("Peer missing",p) for p in session_status(session).problems)
+                write(lockfile,saved)
                 @test read(seed) == original_seed
                 @test read(joinpath(dest, "Project.toml")) == before
                 @test_throws "already exists" resolve_session!("example")
                 rm(lockfile)
                 rm(joinpath(session.directory, "Project.toml"))
+                @test session_status(session).state === :unresolved
                 io = IOBuffer()
                 @test Ramure.cli(["status","julia","--session","example"],io) == 0
                 @test occursin(uuid * " " * realpath(dest),String(take!(io)))

@@ -310,9 +310,11 @@ ramure run --session navigation play
 
 The last two commands reopen an existing session without fetching or
 switching. They accept local edits and fail if a member is absent, belongs
-to another repository, or is on the wrong branch. The status mapping
-describes the session sources. Target resolution additionally checks the
-generated manifest. Set `RAMURE_SESSION_PARENT` consistently to use a
+to another repository, or is on the wrong branch. Status reports `unresolved`
+when there is no shared environment. For a configured session it verifies
+which manifest Julia selects for each member and checks package names, UUIDs,
+versions and worktree paths. A mismatch stops target preparation without
+rewriting any files. Set `RAMURE_SESSION_PARENT` consistently to use a
 different existing parent directory.
 
 For tools that need a persistent Julia workspace, run
