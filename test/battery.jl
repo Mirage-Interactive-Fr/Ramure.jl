@@ -14,9 +14,15 @@ using Test, Ramure, TOML
             version = "0.1.0"
             """)
             if name == "Sample"
+                write(joinpath(mkdir(joinpath(dir,"deps")),"build.jl"),"""write("built","ok")
+""")
                 write(joinpath(mkdir(joinpath(dir,"src")),"Sample.jl"),"module Sample end")
                 write(joinpath(mkdir(joinpath(dir,"test")),"runtests.jl"),"""
                 using Sample
+                if get(ENV,"RAMURE_TEST_REQUIRE_BUILD","") == "yes"
+                    @assert read(joinpath(@__DIR__,"..","deps","built"),String) == "ok"
+                    @assert ENV["JULIA_COPY_STACKS"] == (Sys.iswindows() ? "0" : "1")
+                end
                 @assert !isfile("marker")
                 write("marker","private")
                 ENV["RAMURE_INSTANCE"] == "bounds" && error("deliberate failure")
@@ -50,6 +56,34 @@ using Test, Ramure, TOML
         @test getproperty.(rows,:state) == [:failed,:passed,:no_suite,:no_suite]
         @test occursin("deliberate failure",rows[1].detail)
         @test !inspect_repo(joinpath(root,"Sample")).dirty
+        config = joinpath(root,"Project.toml")
+        initial = read(config,String)
+        configure(text) = write(config,replace(initial,"[ramure.features.unit]" => "[ramure.features.unit]\n"*text*"\n"))
+        for option in ("build_before_test","copy_stacks"), bad in ("42","[\"Unknown\"]","[\"Sample\",\"Sample\"]")
+            configure("\n$option = $bad\n")
+            @test_throws ArgumentError battery_plan("unit";root)
+        end
+        configure("\nbuild_before_test = [\"Sample\"]\ncopy_stacks = [\"Sample\"]\n")
+        prepared = battery_plan("unit";root)
+        @test prepared[1].build_before_test && prepared[1].copy_stacks && !prepared[2].build_before_test
+        @test battery_pin(prepared) != battery_pin(plan[[2,4]])
+        @test_throws ArgumentError run_battery("unit";root)
+        cd(root) do
+            output = IOBuffer()
+            @test Ramure.cli(["plan","test","unit"],output) == 0
+            summary = String(take!(output))
+            @test occursin("Pkg.build",summary) && occursin("JULIA_COPY_STACKS",summary)
+            @test occursin(battery_pin(prepared),summary)
+            @test_throws ArgumentError Ramure.cli(["test","unit"],output)
+            @test_throws ArgumentError Ramure.cli(["test","unit","--expect",battery_pin(plan[[2,4]])],output)
+        end
+        withenv("RAMURE_TEST_REQUIRE_BUILD"=>"yes") do
+            cd(root) do
+                @test Ramure.cli(["test","unit","--expect",battery_pin(prepared)],IOBuffer()) == 0
+            end
+        end
+        @test !isfile(joinpath(root,"Sample","deps","built"))
+        write(config,initial)
         write(joinpath(root,"Sample","untracked"),"keep")
         @test first(battery_plan("unit";root)).state == :dirty
         snapshot = first(battery_plan("unit";root,committed=true))
