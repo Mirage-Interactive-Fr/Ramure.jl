@@ -479,14 +479,16 @@ ramure plan test qualification default bounds
 ramure test qualification default bounds --jobs 2
 ```
 
-Each instance runs `Pkg.test` on an archive of the member commit with a private
+Each instance runs `Pkg.test` on a private checkout of the member commit with a private
 writable depot. The default instance uses Julia's automatic bounds checks.
 The bounds instance forces checks on. Results follow dependency order even when
 jobs finish out of order. An absent test suite is shown as `no_suite`.
 An empty run, a failed test or a dirty member gives a nonzero exit status.
 Add `--committed` to both commands to explicitly exclude local edits.
 This runs trusted code with the caller's permissions. It does not sandbox tests.
-Dependencies resolve from the individual package environments. Local paths
+If a feature includes a Julia workspace member, include all its workspace peers.
+Ramure checks out each reviewed commit, resolves the temporary workspace and
+verifies the package paths before testing. Other members use their own project. Paths
 outside a snapshot require a separate workspace resolution.
 
 ## Browse shared documentation
