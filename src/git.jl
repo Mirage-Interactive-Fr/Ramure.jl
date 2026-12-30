@@ -115,3 +115,59 @@ function _checkout_rows(feature, members, reviewed_bases)
     isempty(rows) && invalid("No repositories requested")
     return rows
 end
+
+"""Compare the checked-out branch to its cached upstream without fetching or merging."""
+function sync_status(dir=pwd())
+    root = realpath(git(dir,"rev-parse","--show-toplevel"))
+    branch = git(root,"branch","--show-current")
+    head = git(root,"rev-parse","--revs-only","HEAD")
+    upstream = isempty(branch) ? "" : git(root,"for-each-ref","--format=%(upstream)","refs/heads/"*branch)
+    tip = isempty(upstream) ? "" : git(root,"rev-parse","--revs-only",upstream)
+    ahead = behind = 0
+    environment_files = String[]
+    state = if isempty(head)
+        :unborn
+    elseif isempty(branch)
+        :detached
+    elseif isempty(upstream)
+        :untracked
+    elseif isempty(tip)
+        :missing
+    elseif head == tip
+        :current
+    elseif git(root,"rev-parse","--is-shallow-repository") == "true"
+        :shallow
+    else
+        ahead,behind = parse.(Int,split(git(root,"rev-list","--left-right","--count",head*"..."*tip)))
+        if behind > 0
+            paths = git(root,"diff","--no-ext-diff","--no-textconv","--no-renames","--name-only","-z",head,tip,
+                "--",":(glob)**/Project.toml",":(glob)**/Manifest*.toml",":(glob)**/JuliaProject.toml",":(glob)**/JuliaManifest*.toml")
+            append!(environment_files,split(paths,'\0';keepempty=false))
+        end
+        behind == 0 ? :ahead : ahead == 0 ? :behind : :diverged
+    end
+    pin = bytes2hex(sha256(join((root,branch,head,upstream,tip),'\0')))
+    return (;root,branch,head,upstream,tip,ahead,behind,state,environment=!isempty(environment_files),environment_files,pin)
+end
+
+"""Fetch remote refs only. No recursive submodule updates or working tree changes."""
+function fetch_updates!(dir=pwd())
+    git(dir,"fetch","--all","--no-recurse-submodules","--no-write-fetch-head","--no-auto-maintenance")
+    return sync_status(dir)
+end
+
+"""Apply only a reviewed fast-forward from the cached upstream, without stashing."""
+function sync_branch!(dir=pwd();expected)
+    root = realpath(git(dir,"rev-parse","--show-toplevel"))
+    return with_locks([root=>""]) do
+        check_idle(root)
+        inspect_repo(root).dirty && invalid("Review uncommitted changes before synchronizing")
+        plan = sync_status(root)
+        plan.pin == expected || invalid("Synchronization plan changed. Review again.")
+        plan.state === :behind || invalid("Expected an incoming fast-forward")
+        git(root,"-c","merge.autoStash=false","-c","submodule.recurse=false","merge",
+            "--ff-only","--no-autostash","--no-overwrite-ignore",plan.tip)
+        git(root,"rev-parse","HEAD") == plan.tip || invalid("Unexpected revision after synchronization")
+        sync_status(root)
+    end
+end

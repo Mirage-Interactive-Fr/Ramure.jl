@@ -405,11 +405,28 @@ end
                 locked = Ramure.identities(Ramure.manifest_data(lockfile))
                 @test locked[peerid][3] == realpath(peer)
                 @test locked[uuid][3] == realpath(dest)
+                @test session_status(session).state === :matched
+                saved = read(lockfile,String)
+                redirected = replace(saved,realpath(dest)=>realpath(root))
+                @test redirected != saved
+                write(lockfile,redirected)
+                @test session_status(session).state === :mismatch
+                @test_throws "expected" Ramure.cli(["status","julia","--session","example"],IOBuffer())
+                @test_throws "expected" Ramure.checked_session_sources(session)
+                @test read(lockfile,String) == redirected
+                other = mkdir(joinpath(source,"PeerCopy"))
+                cp(joinpath(peer,"Project.toml"),joinpath(other,"Project.toml"))
+                write(lockfile,replace(saved,realpath(peer)=>realpath(other)))
+                @test any(occursin("Peer declared path differs",p) for p in session_status(session).problems)
+                write(lockfile,replace(saved,realpath(peer)=>joinpath(source,"missing")))
+                @test any(occursin("Peer missing",p) for p in session_status(session).problems)
+                write(lockfile,saved)
                 @test read(seed) == original_seed
                 @test read(joinpath(dest, "Project.toml")) == before
                 @test_throws "already exists" resolve_session!("example")
                 rm(lockfile)
                 rm(joinpath(session.directory, "Project.toml"))
+                @test session_status(session).state === :unresolved
                 io = IOBuffer()
                 @test Ramure.cli(["status","julia","--session","example"],io) == 0
                 @test occursin(uuid * " " * realpath(dest),String(take!(io)))
@@ -1030,3 +1047,155 @@ include("documentation.jl")
 end
 
 include("initialization.jl")
+
+@testset "Doctor separates local source edits from graph changes" begin
+    mktempdir() do root
+        child = mkdir(joinpath(root,"Local"))
+        id = "36662cad-fc67-4276-9184-5874af99e11e"
+        other = "e8cb6aec-a336-4130-b1c1-0ccb6e5dfabd"
+        write(joinpath(root,"Project.toml"),"[deps]\nLocal = \"$id\"\n")
+        file = joinpath(child,"Project.toml")
+        initial = "name = \"Local\"\nuuid = \"$id\"\nversion = \"1.0.0\"\n"
+        write(file,initial)
+        @test doctor(root).state == :unlocked
+        lock = joinpath(root,"Manifest.toml")
+        original = """
+        manifest_format = "2.0"
+        [[deps.Local]]
+        path = "Local"
+        uuid = "$id"
+        version = "1.0.0"
+        [[deps.Ramure]]
+        uuid = "$other"
+        version = "0.2.8"
+        """
+        write(lock,original)
+        write(joinpath(child,"code.jl"),"error(\"must not execute\")")
+        @test doctor(root).state == :consistent
+        write(file,initial*"[deps]\nRamure = \"$other\"\n")
+        @test doctor(root).state == :repair
+        cd(root) do
+            @test Ramure.cli(["doctor"],IOBuffer()) == 1
+        end
+        write(file,replace(initial,id=>other))
+        @test doctor(root).state == :review
+        rm(file)
+        @test doctor(root).state == :review
+        @test read(lock,String) == original
+    end
+end
+
+@testset "Reviewed team synchronization" begin
+    mktempdir() do parent
+        source = repo(parent,"Team")
+        root = joinpath(parent,"member")
+        git(args...) = Ramure.git(root,args...)
+        team(args...) = Ramure.git(source,args...)
+        @test sync_status(source).state == :untracked
+        run(`git clone -q $source $root`)
+        git("config","user.name","Test")
+        git("config","user.email","member@example.invalid")
+        git("config","commit.gpgsign","false")
+        @test sync_status(root).state == :current
+        write(joinpath(source,"code.jl"),"# updated")
+        team("add",".")
+        team("commit","-qm","source")
+        plan = fetch_updates!(root)
+        @test plan.state == :behind && plan.behind == 1 && !plan.environment
+        @test !isfile(joinpath(root,"code.jl"))
+        write(joinpath(source,"Manifest-v1.13.toml"),"# test")
+        write(joinpath(mkdir(joinpath(source,"package A")),"JuliaProject.toml"),"[deps]")
+        team("add",".")
+        team("commit","-qm","environment")
+        next = fetch_updates!(root)
+        @test next.environment && next.behind == 2
+        @test next.environment_files == ["Manifest-v1.13.toml","package A/JuliaProject.toml"]
+        cd(root) do
+            output = IOBuffer()
+            @test Ramure.cli(["plan","sync"],output) == 0
+            @test occursin("package A/JuliaProject.toml",String(take!(output)))
+        end
+        @test_throws ArgumentError sync_branch!(root;expected=plan.pin)
+        write(joinpath(root,"untracked"),"keep")
+        @test_throws ArgumentError sync_branch!(root;expected=next.pin)
+        @test read(joinpath(root,"untracked"),String) == "keep"
+        rm(joinpath(root,"untracked"))
+        @test sync_branch!(root;expected=next.pin).state == :current
+        @test git("rev-parse","HEAD") == team("rev-parse","HEAD")
+        git("commit","--allow-empty","-qm","local")
+        @test sync_status(root).state == :ahead
+        team("commit","--allow-empty","-qm","team")
+        divergent = fetch_updates!(root)
+        @test divergent.state == :diverged
+        @test_throws ArgumentError sync_branch!(root;expected=divergent.pin)
+        git("switch","-q","--detach")
+        @test sync_status(root).state == :detached
+    end
+end
+
+@testset "Qualification matches a complete lock and execution context" begin
+    bytes = collect(codeunits("manifest_format = \"2.0\"\njulia_version = \"$VERSION\"\n"))
+    check(catalogue;kwargs...) = qualification_status(bytes,catalogue;profile="ci",kwargs...)
+    baseline = check(nothing)
+    @test baseline.state === :no_catalogue
+    row = Dict{String,Any}("manifest_sha256"=>baseline.digest,"julia"=>string(VERSION),
+        "platform"=>Sys.MACHINE,"profile"=>"ci","passed"=>true,"evidence"=>"run/123")
+    catalog = Dict("schema"=>1,"runs"=>[row])
+    @test check(catalog).evidence == "run/123"
+    @test check(catalog;platform="other").state === :unverified
+    @test check(catalog;julia=v"1.0.0").state === :runtime_mismatch
+    @test qualification_status(bytes,catalog;profile="other").state === :unverified
+    append!(bytes,codeunits("# changed"))
+    @test check(catalog).state === :unverified
+    append!(bytes,codeunits("\n[[deps.Local]]\npath = \"local\"\n"))
+    @test check(catalog).state === :local_sources
+end
+
+@testset "CI qualification tests the actual root dependency environment" begin
+    mktempdir() do directory
+        root = realpath(directory)
+        cd(root) do
+            write("Project.toml","name = \"Demo\"\nuuid = \"daed31ca-d7b0-43d6-a9a2-ce1f01fc4233\"\nversion = \"1.0.0\"\n")
+            write(joinpath(mkdir("src"),"Demo.jl"),"module Demo end")
+            testfile = joinpath(mkdir("test"),"runtests.jl")
+            write(testfile,"@assert ENV[\"RAMURE_PROFILE\"] == \"ci\"\n@assert isempty(ARGS)")
+            run(Ramure.julia_command(root,["-e","using Pkg; Pkg.resolve(;io=devnull)"]))
+            dest = joinpath(root,"catalogue.toml")
+            @test Ramure.cli(["qualify","ci","build/42",dest],IOBuffer()) == 0
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 0
+            @test Ramure.cli(["qualification","other",dest],IOBuffer()) == 1
+            @test_throws ArgumentError qualify!("ci","run",dest)
+            write("Project.toml",read("Project.toml",String)*"# changed\n")
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 1
+            rm(dest)
+            write(testfile,"exit(0)")
+            @test_throws "did not complete" qualify!("ci","run",dest)
+            @test !ispath(dest)
+            write(testfile,"write(\"Project.toml\",\"[deps]\\n\")")
+            @test_throws "inputs changed" qualify!("ci","run",dest)
+            @test !ispath(dest)
+        end
+    end
+end
+
+@testset "Qualification binds workspace test and application projects" begin
+    mktempdir() do directory
+        root = realpath(directory)
+        cd(root) do
+            id = "daed31ca-d7b0-43d6-a9a2-ce1f01fc4233"
+            write("Project.toml","name='Demo'\nuuid='$id'\nversion='1.0.0'\n[workspace]\nprojects=['test','app']\n")
+            write(joinpath(mkdir("src"),"Demo.jl"),"module Demo end")
+            write(joinpath(mkdir("app"),"Project.toml"),"name='Child'\nuuid='8ac55285-330e-46ff-955b-e6b85013cbb4'\nversion='1.0.0'\n")
+            write(joinpath(mkdir("app/src"),"Child.jl"),"module Child end")
+            write(joinpath(mkdir("test"),"Project.toml"),"[deps]\nDemo='$id'\n")
+            write("test/runtests.jl","@assert basename(dirname(Base.active_project())) == \"test\"")
+            run(Ramure.julia_command(root,["-e","using Pkg; Pkg.resolve(;io=devnull)"]))
+            dest = joinpath(root,"receipt.toml")
+            @test qualify!("ci","run/42",dest) == dest
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 0
+            open(io->println(io,"# changed"),"test/Project.toml","a")
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 1
+            @test_throws ArgumentError Ramure.qualification_members(root,Dict("workspace"=>Dict("projects"=>["../other"])))
+        end
+    end
+end

@@ -6,8 +6,14 @@ const CLI_VERSION = let project = joinpath(@__DIR__, "..", "Project.toml")
 end
 
 const USAGE = """
-ramure init [--shared] [--dry-run]
+ramure init [--local | --shared] [--dry-run | --expect PIN]
 ramure status [julia]
+ramure doctor
+ramure qualify PROFILE EVIDENCE NEW_CATALOGUE
+ramure qualification PROFILE [CATALOGUE]
+ramure fetch
+ramure plan sync
+ramure sync --expect PIN
 ramure docs [PAGE]
 ramure new script NAME [EXTRA ...]
 ramure run [--session NAME] TARGET [ARGS ...]
@@ -17,8 +23,8 @@ ramure checkout NAME [--isolated] [--dry-run]
 ramure resume NAME
 ramure resume publication NAME --expect PIN
 ramure check [--ci]
-ramure plan test FEATURE [INSTANCE ...] [--committed]
-ramure test FEATURE [INSTANCE ...] [--committed] [--jobs N]
+ramure plan test FEATURE [INSTANCE ...] [--committed] [--only MEMBER:INSTANCE ...]
+ramure test FEATURE [INSTANCE ...] [--committed] [--jobs N] [--threads N[,M]] [--timeout SECONDS] [--only MEMBER:INSTANCE ...] [--expect PIN]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
 ramure plan push integrate|publish NAME [--isolated]
 ramure push integrate|publish NAME [--isolated] --expect PIN
@@ -49,12 +55,21 @@ function cli(args, io)
         println(io,USAGE)
     elseif first(args) == "init"
         flags = args[2:end]
-        allunique(flags) && all(x -> x in ("--shared","--dry-run"),flags) || invalid("Expected ramure init [--shared] [--dry-run]")
+        expected = nothing
+        if length(flags) >= 2 && flags[end-1] == "--expect"
+            expected = pop!(flags)
+            pop!(flags)
+            occursin(r"^[0-9a-f]{64}$",expected) && !("--dry-run" in flags) || invalid(USAGE)
+        end
+        allunique(flags) && count(x -> x != "--dry-run",flags) <= 1 && all(x -> x in ("--local","--shared","--dry-run"),flags) || invalid(USAGE)
         dry_run = "--dry-run" in flags
-        result = init_repo!(; shared="--shared" in flags, dry_run)
+        shared = "--local" in flags ? false : "--shared" in flags ? true : nothing
+        result = init_repo!(; shared, dry_run,expected)
         label = dry_run ? "Plan $(result.action)" :
             get((;enable="Enabled locally",create="Created",append="Added shared settings",unchanged="Already configured"),result.action,"Ramure")
         println(io,label," ",result.path)
+        dry_run && println(io,"Review ",result.pin)
+        hasproperty(result,:reason) && println(io,"Shared settings deferred. ",result.reason)
     elseif args == ["--version"]
         println(io, "ramure ", CLI_VERSION)
     elseif first(args) == "docs" && length(args) <= 2
@@ -85,9 +100,37 @@ function cli(args, io)
     elseif length(args) == 4 && args[1:3] == ["status","julia","--session"]
         context = session_context(args[4])
         println(io, "Project ", context.root)
-        for (uuid,source) in sort!(collect(session_sources(context.session)); by=first)
+        report = session_status(context.session)
+        println(io,"Workspace ",report.state," ",something(report.manifest,""))
+        for (uuid,source) in sort!(collect(report.sources); by=first)
             println(io, uuid, " ", source)
         end
+        isempty(report.problems) || invalid(join(report.problems,"\n"))
+    elseif args == ["fetch"] || args == ["plan","sync"] || (length(args) == 3 && args[1:2] == ["sync","--expect"])
+        plan = first(args) == "fetch" ? fetch_updates!() : first(args) == "sync" ? sync_branch!(;expected=args[3]) : sync_status()
+        println(io,plan.state," ",plan.branch," ",plan.upstream," ahead=",plan.ahead," behind=",plan.behind)
+        plan.environment && println(io,"Julia environment files differ")
+        for path in plan.environment_files
+            println(io,"  ",escape_string(path))
+        end
+        plan.state == :behind && println(io,"Review ",plan.pin)
+    elseif length(args) == 4 && first(args) == "qualify"
+        println(io,qualify!(args[2],args[3],args[4]))
+    elseif length(args) in (2,3) && first(args) == "qualification"
+        manifest = julia_status().manifest
+        isnothing(manifest) && invalid("No manifest selected")
+        catalogue = length(args) == 3 ? TOML.parsefile(args[3]) : nothing
+        project = joinpath(realpath(pwd()),"Project.toml")
+        result = qualification_status(read(manifest),catalogue;profile=args[2],
+            project=dirname(manifest) == dirname(project) ? read(project) : nothing,root=dirname(project))
+        println(io,result.state," ",result.digest," ",something(result.evidence,""))
+        return result.state === :matched ? 0 : 1
+    elseif args == ["doctor"]
+        diagnosis = doctor()
+        println(io,"Julia environment: ",diagnosis.state)
+        println(io,"Manifest: ",something(diagnosis.manifest,"(none)"))
+        foreach(problem -> println(io,"  ",problem),diagnosis.problems)
+        return diagnosis.state == :consistent ? 0 : 1
     elseif args == ["status"]
         print_repo_status(io)
     elseif args == ["status", "julia"] || args == ["check"] || args == ["check", "--ci"]

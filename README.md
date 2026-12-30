@@ -39,29 +39,62 @@ files must match. A complete release is verified and left untouched.
 
 ## Start in an existing local repository
 
-Run `ramure init` from anywhere in the clone. This records `ramure.schema=1`
-in local Git configuration for discovery across its linked worktrees.
-It works before the first commit, without a remote, on any branch, in
-detached HEAD, during conflict resolution and in a bare repository. Repeat
-it safely. Use `ramure status` to see the local registration. Existing
-projects with shared settings continue to work without registration.
+Run `ramure init` from anywhere in a clone to add a minimal [ramure] section
+to the root Project.toml. Review the unstaged change before committing.
+Existing settings are preserved. Preview with `ramure init --dry-run`.
+To apply only the action you reviewed, copy the identifier printed after
+`Review` and run `ramure init --expect PIN`, replacing `PIN` with that identifier.
+Keep the same mode flags for both commands. If the proposed action changes
+or the shared file has been edited, preview again before applying.
 
-```sh
-ramure init --dry-run
-ramure init
-ramure status
-ramure init --shared --dry-run
-ramure init --shared
-```
-
-The separate shared command adds a minimal `[ramure]` section with schema 1
-to the repository root's Project.toml, creating it when needed. It preserves
-existing settings and leaves the change unstaged for review. Resolve
-conflicts and complete any Git operation before editing shared settings.
-Neither command creates branches, stages files, synchronizes a remote or
-installs packages. Checkout, integration and publication keep their own
-preconditions. Remove only the local registration with
+When sharing is unsafe (for example during a conflict), Ramure explains why
+and registers the clone locally with `ramure.schema=1` in Git configuration.
+Run the same command again after resolving the issue. Local registration is
+shared by linked worktrees and can be removed with
 `git config --local --unset ramure.schema`.
+Use `--local` to leave the working tree untouched or `--shared` to require
+shared settings without fallback. Initialization needs no remote or commit.
+It never stages files, changes branches or installs dependencies.
+
+## Synchronize a tracked Git branch
+
+Run `ramure fetch` to refresh remote references, then `ramure plan sync`
+to compare the current branch with its cached upstream. Inspect the changes
+before running `ramure sync --expect PIN` with the printed review pin.
+Only clean fast-forwards are supported. Diverged branches need manual review.
+This operation synchronizes Git only. Run `ramure doctor` to inspect the new
+Julia metadata before instantiating the team manifest.
+
+## Check a qualification receipt
+
+On a trusted CI runner, instantiate the locked environment in a clean checkout.
+Run `ramure qualify default ci/123 qualification.toml` to execute
+`test/runtests.jl` in a fresh Julia with `RAMURE_PROFILE=default`.
+The command runs project code with the runner's permissions. Use a disposable
+runner without publishing credentials. It writes a new catalogue only after
+the test entry returns successfully and the input files still match. Use
+a unique evidence identifier that points to retained CI logs. Review the
+embedded manifest before distributing the catalogue through a trusted channel.
+For a project with a test target or a test project, Ramure calls
+`Pkg.test(; allow_reresolve=false)` so Julia loads the declared test
+dependencies without relaxing the lock. Use the actual Editor profile
+(for example `dev`) when generating a catalogue for an application.
+
+Run `ramure qualification PROFILE CATALOGUE` against a trusted TOML catalogue.
+A zero exit status requires a passing record for the exact manifest bytes,
+Julia version, platform (Sys.MACHINE) and profile. The catalogue uses
+`schema = 1` and an array of `[[runs]]` containing `manifest_sha256`, `julia`,
+`platform`, `profile`, `passed` and an `evidence` identifier. Distribution
+records for Editor also carry the full manifest text in `manifest` and
+the project file digest in `project_sha256`.
+
+Trust in the publisher comes from the distribution channel. A receipt covers
+the dependency selection. Application code can still change after the test.
+Allowed local paths are `.` for the owning project and declared Julia
+workspace members inside its directory. Their names, UUIDs and versions
+must match the manifest. The receipt binds every member's Project.toml,
+including unnamed test environments, through `workspace_sha256`.
+External or linked member projects need separate qualification.
 
 ## Inspect a project
 
@@ -70,8 +103,14 @@ Run these commands from a project root.
 ```sh
 ramure status
 ramure status julia
+ramure doctor
 ramure check --ci
 ```
+
+`ramure doctor` checks the selected manifest and path dependency graph offline.
+It distinguishes missing locks, source identity problems and dependency changes.
+Code-only edits require no repair. Exit code zero means metadata is consistent,
+not that the packages are installed or their tests have passed.
 
 `ramure status` reports the current commit, branch and working tree state.
 The Julia diagnostic and CI check validate declared project settings,
@@ -288,9 +327,11 @@ ramure run --session navigation play
 
 The last two commands reopen an existing session without fetching or
 switching. They accept local edits and fail if a member is absent, belongs
-to another repository, or is on the wrong branch. The status mapping
-describes the session sources. Target resolution additionally checks the
-generated manifest. Set `RAMURE_SESSION_PARENT` consistently to use a
+to another repository, or is on the wrong branch. Status reports `unresolved`
+when there is no shared environment. For a configured session it verifies
+which manifest Julia selects for each member and checks package names, UUIDs,
+versions and worktree paths. A mismatch stops target preparation without
+rewriting any files. Set `RAMURE_SESSION_PARENT` consistently to use a
 different existing parent directory.
 
 For tools that need a persistent Julia workspace, run
@@ -512,10 +553,34 @@ ramure plan test qualification default bounds
 ramure test qualification default bounds --jobs 2
 ```
 
+By default each job uses one Julia compute thread. Use `--threads 1,1`
+for suites that require a separate interactive pool, such as audio tests.
+The first number selects compute threads and the second selects interactive
+threads per job. Their sum cannot exceed 64. Two jobs with `--threads 1,1`
+can run four Julia threads concurrently. In Editor the corresponding
+Prismatique profile fields are `workers`, `threads` and `interactive_threads`.
+
+Use `--timeout 600` or the profile field `test_timeout_seconds = 600` to
+limit each Julia test process group to ten minutes, including resolution
+and compilation. The default is unlimited. A nonzero limit requires GNU
+`timeout` or `gtimeout` and supports up to 86400 seconds. After five seconds
+of grace the timer forces termination. A timed-out instance fails and the
+remaining jobs continue. The CLI prints `running` before preparing each snapshot
+and reports the child process duration in milliseconds when it finishes.
+This duration excludes snapshot preparation. A running line alone does not
+confirm completion. Julia callers can pass `started` and `progress` callbacks
+to `run_battery` to distinguish starts from final results.
+
+To repeat selected cells, keep the same group, instances and local edit policy.
+Use `ramure plan test qualification default bounds --only Sample:bounds` with a real
+member name, then `ramure test qualification default bounds --only Sample:bounds --expect PIN`.
+Repeat `--only` for additional cells. The pin covers the full workspace plan, including
+repositories outside the selection. Only selected results count toward this exit status.
+
 Each instance runs `Pkg.test` on a private checkout of the member commit with a private
 writable depot. The default instance uses Julia's automatic bounds checks.
-The bounds instance forces checks on. Results follow dependency order even when
-jobs finish out of order. An absent test suite is shown as `no_suite`.
+The bounds instance forces checks on. The Julia API returns results in
+dependency order. An absent test suite is shown as `no_suite`.
 An empty run, a failed test or a dirty member gives a nonzero exit status.
 Add `--committed` to both commands to explicitly exclude local edits.
 This runs trusted code with the caller's permissions. It does not sandbox tests.

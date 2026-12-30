@@ -8,14 +8,16 @@ import Pkg
 using SHA: sha256
 using FileWatching.Pidfile: mkpidlock
 export init_repo!
-export check_julia, julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
+export qualification_status, qualify!
+export sync_status, fetch_updates!, sync_branch!
+export doctor, check_julia, julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
 export push_review, push_group!
 export adoption_review, adopt_integration!
 export documentation_pages
 export battery_plan, battery_pin, run_battery
 export feature_members, checkout!, integration_review, integrate!, resume!, operation_status
 export member_tags, release_matrix, release_check, release_pin, set_release!, publish!, pending_publication, resume_publication!
-export open_session!, session_sources, session_context, resolve_session!
+export open_session!, session_sources, session_status, session_context, resolve_session!
 export create_target!, prepare_target!, with_target, run_target, target_extras
 
 function _template_extension()
@@ -31,6 +33,7 @@ template_plugin(; kwargs...) = _template_extension().template_plugin(; kwargs...
 package_template(; kwargs...) = _template_extension().package_template(; kwargs...)
 
 include("project.jl")
+include("qualification.jl")
 include("sessions.jl")
 include("targets.jl")
 include("git.jl")

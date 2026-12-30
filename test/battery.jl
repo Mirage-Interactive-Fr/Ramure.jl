@@ -40,7 +40,9 @@ using Test, Ramure, TOML
             @test occursin("Docs bounds",String(take!(output)))
         end
         finished = NamedTuple[]
-        rows = run_battery("unit";root,instances,jobs=2,expected=plan,progress=r->push!(finished,r))
+        active = NamedTuple[]
+        rows = run_battery("unit";root,instances,jobs=2,expected=plan,started=r->push!(active,r),progress=r->push!(finished,r))
+        @test active == plan[1:2]
         @test length(finished) == length(rows)
         @test battery_pin(plan) != battery_pin(reverse(plan))
         @test battery_pin(plan) == battery_pin(battery_plan("unit";root,instances))
@@ -95,6 +97,68 @@ end
         rows[2].state == :passed || println(rows[2].detail)
         @test getproperty.(rows,:state)==[:no_suite,:passed]
         @test all(r->r.workspace,rows)
+        plan = battery_plan("unit";root,committed=true)
+        retry = run_battery("unit";root,committed=true,expected=plan,cells=["Consumer:default"])
+        @test only(retry).state == :passed
+        @test only(retry).member == "Consumer"
+        @test_throws ArgumentError run_battery("unit";root,cells=String[])
+        @test_throws ArgumentError run_battery("unit";root,cells=["Consumer:bounds"])
+        @test_throws ArgumentError run_battery("unit";root,cells=fill("Consumer:default",2))
+        cd(root) do
+            output = IOBuffer()
+            args = ["test","unit","--only","Consumer:default","--committed"]
+            @test Ramure.cli(["plan";args],output) == 0
+            text = String(take!(output))
+            @test occursin("Selected 1 of 2 cells",text) && occursin(battery_pin(plan),text)
+            @test !occursin("Sibling default",text)
+            @test_throws ArgumentError Ramure.cli([args;"--expect";"stale"],output)
+            @test_throws ArgumentError Ramure.cli([args;"--threads";"64,1"],output)
+            @test_throws ArgumentError Ramure.cli([args;"--threads";"1,-1"],output)
+            @test Ramure.cli([args;"--threads";"1,1"],output) == 0
+        end
         @test !isfile(joinpath(root,"Manifest.toml"))
+    end
+end
+
+@testset "Bounded diagnostics keep the first failure and final summary" begin
+    detail(s,ok=false) = Ramure.battery_detail(IOBuffer(s),ok)
+    @test detail("short") == "short"
+    @test detail("a\0b") == "ab"
+    log = "α"^32767 * "ERROR: première erreur\n" * "🌿"^5000 * "last line"
+    excerpt = detail(log)
+    @test occursin("ERROR: première erreur",excerpt)
+    @test endswith(excerpt,"last line")
+    @test isvalid(excerpt) && ncodeunits(excerpt) <= 8192
+    @test !occursin("ERROR:",detail(log,true))
+    @test detail("x"^12000 * "Test Failed") == "x"^(8192-11) * "Test Failed"
+    @test occursin("LoadError:",detail("a"^81 * "\xffLoadError:" * "b"^9000))
+end
+
+@testset "Per-instance deadlines preserve diagnostics" begin
+    @test Ramure.battery_timer(0) === nothing
+    @test_throws ArgumentError Ramure.battery_timer(-1)
+    @test_throws ArgumentError Ramure.battery_timer(86401)
+    if Sys.isunix() && any(n -> Sys.which(n) !== nothing &&
+        occursin("GNU coreutils",read(pipeline(ignorestatus(`$n --version`),stderr=devnull),String)), ("gtimeout","timeout"))
+        timer = Ramure.battery_timer(1)
+        mktemp() do file,io
+            result = Ramure.battery_run(`sh -c "echo started; sleep 30"`,io,timer)
+            @test result.state === :failed
+            @test occursin("Time limit 1s",result.detail)
+            @test result.timed_out && result.elapsed_ms >= 1000
+            @test occursin("started",result.detail)
+        end
+        for code in (124,137)
+            mktemp() do file,io
+                result = Ramure.battery_run(`sh -c $("exit $code")`,io,timer)
+                @test result.state === :failed && !result.timed_out
+            end
+        end
+        mktemp() do file,io
+            result = Ramure.battery_run(`echo finished`,io,timer)
+            @test !result.timed_out && result.elapsed_ms >= 0
+            @test result.state === :passed
+            @test occursin("finished",result.detail)
+        end
     end
 end

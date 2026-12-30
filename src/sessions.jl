@@ -132,6 +132,49 @@ end
 
 session_parent() = get(ENV, "RAMURE_SESSION_PARENT", joinpath(homedir(), ".julia", "dev"))
 
+"""Check the manifest Julia selects for every member, without resolving or importing packages."""
+function session_status(session::Session)
+    sources = session_sources(session)
+    root = session.directory
+    project = joinpath(root,"Project.toml")
+    if !isfile(project)
+        check_session_destination(root)
+        return (;state=:unresolved,manifest=nothing,sources,problems=String[])
+    end
+    manifest = Base.project_file_manifest_path(project)
+    problems = String[]
+    if isnothing(manifest) || dirname(abspath(manifest)) != abspath(root)
+        push!(problems,"No shared manifest in $root")
+    else
+        for dir in unique(vcat(first.(session.members),collect(values(sources))))
+            file = Base.project_file_manifest_path(joinpath(dir,"Project.toml"))
+            file == manifest || push!(problems,"$dir selects $(something(file,"no manifest")) instead of $manifest")
+        end
+        report = julia_status(root)
+        report.manifest == manifest || invalid("Session manifest changed during review")
+        issues, _ = lock_problems(root,TOML.parsefile(project),report)
+        append!(problems,issues)
+        locked = Dict(row.uuid=>row for row in report.entries)
+        for (uuid,path) in sort!(collect(sources);by=first)
+            data = TOML.parsefile(joinpath(path,"Project.toml"))
+            name = data["name"]
+            row = get(locked,uuid,nothing)
+            if row === nothing
+                push!(problems,"$name ($uuid) missing from $manifest")
+            elseif row.name != name || isnothing(row.path) || !isdir(row.path) || realpath(row.path) != path
+                push!(problems,"$name ($uuid) expected $path, found $(something(row.path,"non-local source"))")
+            end
+        end
+    end
+    return (;state=isempty(problems) ? :matched : :mismatch,manifest,sources,problems)
+end
+
+function checked_session_sources(session)
+    report = session_status(session)
+    isempty(report.problems) || invalid(join(report.problems,"\n"))
+    return report.sources
+end
+
 """
     session_context(name; root=pwd(), workspace=..., parent=...)
 
