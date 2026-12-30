@@ -6,6 +6,7 @@ const CLI_VERSION = let project = joinpath(@__DIR__, "..", "Project.toml")
 end
 
 const USAGE = """
+ramure init [--shared] [--dry-run]
 ramure status [julia]
 ramure docs [PAGE]
 ramure new script NAME [EXTRA ...]
@@ -44,6 +45,16 @@ end
 function cli(args, io)
     if isempty(args) || args == ["--help"] || args == ["-h"]
         println(io, USAGE)
+    elseif length(args) == 2 && first(args) in ("checkout","init") && last(args) in ("--help","-h")
+        println(io,USAGE)
+    elseif first(args) == "init"
+        flags = args[2:end]
+        allunique(flags) && all(x -> x in ("--shared","--dry-run"),flags) || invalid("Expected ramure init [--shared] [--dry-run]")
+        dry_run = "--dry-run" in flags
+        result = init_repo!(; shared="--shared" in flags, dry_run)
+        label = dry_run ? "Plan $(result.action)" :
+            get((;enable="Enabled locally",create="Created",append="Added shared settings",unchanged="Already configured"),result.action,"Ramure")
+        println(io,label," ",result.path)
     elseif args == ["--version"]
         println(io, "ramure ", CLI_VERSION)
     elseif first(args) == "docs" && length(args) <= 2
@@ -78,8 +89,7 @@ function cli(args, io)
             println(io, uuid, " ", source)
         end
     elseif args == ["status"]
-        r = inspect_repo()
-        println(io, isempty(r.branch) ? "(detached)" : r.branch, " ", r.head, r.dirty ? " dirty" : " clean")
+        print_repo_status(io)
     elseif args == ["status", "julia"] || args == ["check"] || args == ["check", "--ci"]
         p = read_project()
         validate_workspace(p.root)

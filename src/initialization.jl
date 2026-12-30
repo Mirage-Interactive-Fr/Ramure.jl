@@ -1,0 +1,76 @@
+# Registration belongs to the clone. Project settings belong to a worktree.
+local_schema(dir) = git(dir,"config","--local","--default=absent","--get","ramure.schema")
+
+"""
+    init_repo!(dir=pwd(); shared=false, dry_run=false)
+
+Enable discovery in the clone's Git configuration, including bare and unborn
+repositories. With shared=true, prepare only the worktree's Project.toml.
+Neither mode stages files, changes refs, contacts origin or resolves Julia.
+"""
+function init_repo!(dir::AbstractString=pwd(); shared=false, dry_run=false)
+    if !shared
+        root = common_dir(dir)
+        schema = local_schema(dir)
+        schema in ("absent","1") || invalid("Unsupported local Ramure schema")
+        if schema == "absent" && !dry_run
+            git(dir,"config","--local","ramure.schema","1")
+        end
+        return (;path=root, action=schema == "1" ? :unchanged : :enable)
+    end
+    git(dir,"rev-parse","--is-inside-work-tree") == "true" ||
+        invalid("Shared settings require a working tree. Use ramure init for local activation.")
+    root = realpath(git(dir,"rev-parse","--show-toplevel"))
+    file = joinpath(root,"Project.toml")
+    islink(file) && invalid("Linked Project.toml. Use ramure init for local activation.")
+    existing = ispath(file)
+    existing && !isfile(file) && invalid("Expected a regular Project.toml")
+    isempty(git(root,"ls-files","--unmerged","--","Project.toml")) ||
+        invalid("Resolve Project.toml first or use ramure init for local activation.")
+    original = existing ? read(file,String) : ""
+    data = TOML.parse(original)
+    if haskey(data,"ramure")
+        get(table(data,"ramure"),"schema",1) === 1 || invalid("Unsupported Ramure schema")
+        return (;path=file,action=:unchanged)
+    end
+    check_idle(root)
+    if !existing
+        isempty(git(root,"ls-files","--","Project.toml")) &&
+            isempty(git(root,"diff","--cached","--name-only","--","Project.toml")) ||
+            invalid("Project.toml is absent from the checkout. Use ramure init to keep it absent.")
+        !ispath(joinpath(root,"JuliaProject.toml")) || invalid("JuliaProject.toml already exists")
+    end
+    newline = occursin("\r\n",original) ? "\r\n" : "\n"
+    separator = isempty(original) ? "" : endswith(original,"\n") ? newline : newline^2
+    updated = original * separator * "[ramure]" * newline * "schema = 1" * newline
+    data["ramure"] = Dict("schema"=>1)
+    TOML.parse(updated) == data || invalid("Cannot safely append Ramure settings")
+    if !dry_run
+        mkpidlock(file * ".ramure.lock"; wait=false) do
+            mktemp(root) do staged, io
+                write(io,updated)
+                close(io)
+                check_idle(root)
+                if existing
+                    !islink(file) && isfile(file) && read(file,String) == original ||
+                        invalid("Project.toml changed during initialization")
+                    chmod(staged,filemode(file) & 0o777)
+                    Base.Filesystem.rename(staged,file)
+                else
+                    hardlink(staged,file)
+                end
+            end
+        end
+    end
+    return (;path=file,action=existing ? :append : :create)
+end
+
+function print_repo_status(io, dir=pwd())
+    bare = git(dir,"rev-parse","--is-bare-repository") == "true"
+    branch = git(dir,"branch","--show-current")
+    head = git(dir,"rev-parse","--revs-only","HEAD")
+    state = bare ? "bare" : isempty(git(dir,"status","--porcelain=v1","--untracked-files=normal")) ?
+        "clean" : "dirty"
+    println(io,isempty(branch) ? "(detached)" : branch," ",isempty(head) ? "(unborn)" : head," ",state)
+    local_schema(dir) == "1" && println(io,"Ramure enabled locally")
+end
