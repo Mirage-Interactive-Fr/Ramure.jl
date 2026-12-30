@@ -131,3 +131,24 @@ end
     @test detail("x"^12000 * "Test Failed") == "x"^(8192-11) * "Test Failed"
     @test occursin("LoadError:",detail("a"^81 * "\xffLoadError:" * "b"^9000))
 end
+
+@testset "Per-instance deadlines preserve diagnostics" begin
+    @test Ramure.battery_timer(0) === nothing
+    @test_throws ArgumentError Ramure.battery_timer(-1)
+    @test_throws ArgumentError Ramure.battery_timer(86401)
+    if Sys.isunix() && any(n -> Sys.which(n) !== nothing &&
+        occursin("GNU coreutils",read(pipeline(ignorestatus(`$n --version`),stderr=devnull),String)), ("gtimeout","timeout"))
+        timer = Ramure.battery_timer(1)
+        mktemp() do file,io
+            result = Ramure.battery_run(`sh -c "echo started; sleep 30"`,io,timer)
+            @test result.state === :failed
+            @test occursin("Time limit 1s",result.detail)
+            @test occursin("started",result.detail)
+        end
+        mktemp() do file,io
+            result = Ramure.battery_run(`echo finished`,io,timer)
+            @test result.state === :passed
+            @test occursin("finished",result.detail)
+        end
+    end
+end

@@ -560,6 +560,13 @@ threads per job. Their sum cannot exceed 64. Two jobs with `--threads 1,1`
 can run four Julia threads concurrently. In Editor the corresponding
 Prismatique profile fields are `workers`, `threads` and `interactive_threads`.
 
+Use `--timeout 600` or the profile field `test_timeout_seconds = 600` to
+limit each Julia test process group to ten minutes, including resolution
+and compilation. The default is unlimited. A nonzero limit requires GNU
+`timeout` or `gtimeout` and supports up to 86400 seconds. After five seconds
+of grace the timer forces termination. A timed-out instance fails and the
+remaining jobs continue. The CLI writes each completed result immediately.
+
 To repeat selected cells, keep the same group, instances and local edit policy.
 Use `ramure plan test qualification default bounds --only Sample:bounds` with a real
 member name, then `ramure test qualification default bounds --only Sample:bounds --expect PIN`.
@@ -568,8 +575,8 @@ repositories outside the selection. Only selected results count toward this exit
 
 Each instance runs `Pkg.test` on a private checkout of the member commit with a private
 writable depot. The default instance uses Julia's automatic bounds checks.
-The bounds instance forces checks on. Results follow dependency order even when
-jobs finish out of order. An absent test suite is shown as `no_suite`.
+The bounds instance forces checks on. The Julia API returns results in
+dependency order. An absent test suite is shown as `no_suite`.
 An empty run, a failed test or a dirty member gives a nonzero exit status.
 Add `--committed` to both commands to explicitly exclude local edits.
 This runs trusted code with the caller's permissions. It does not sandbox tests.

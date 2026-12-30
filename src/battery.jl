@@ -102,7 +102,34 @@ function battery_detail(io,passed)
     return clean(read(seek(io,tail)))
 end
 
-function battery_cell(row, threads, rows)
+function battery_timer(seconds)
+    seconds isa Int && 0 <= seconds <= 86400 || invalid("Expected 0–86400 seconds per test instance")
+    seconds == 0 && return nothing
+    for name in ("gtimeout","timeout")
+        path = Sys.which(name)
+        path === nothing && continue
+        version = read(pipeline(ignorestatus(`$path --version`),stderr=devnull),String)
+        occursin("GNU coreutils",version) && return (path,seconds)
+    end
+    invalid("Per-instance time limits require GNU timeout or gtimeout")
+end
+
+function battery_run(cmd,log,timer)
+    if timer !== nothing
+        path,seconds = timer
+        cmd = Cmd(Cmd([path,"--kill-after=5s",string(seconds,"s"),cmd.exec...]);dir=cmd.dir,env=cmd.env)
+    end
+    child = run(pipeline(ignorestatus(cmd),stdout=log,stderr=log))
+    ok = success(child)
+    detail = battery_detail(log,ok)
+    if timer !== nothing && child.exitcode in (124,137)
+        prefix = "Time limit $(last(timer))s · timeout exit $(child.exitcode)\n"
+        detail = prefix*detail
+    end
+    return (;state=ok ? :passed : :failed, detail)
+end
+
+function battery_cell(row, threads, rows,timer=nothing)
     mktempdir() do tmp
         separator = Sys.iswindows() ? ";" : ":"
         depot = join([mkdir(joinpath(tmp,"depot")); DEPOT_PATH],separator)
@@ -113,8 +140,7 @@ function battery_cell(row, threads, rows)
             "JULIA_NUM_PRECOMPILE_TASKS"=>"1", "JULIA_PKG_PRECOMPILE_AUTO"=>"0",
             "RAMURE_INSTANCE"=>row.instance, "TMPDIR"=>tmp, "TEMP"=>tmp, "TMP"=>tmp)
         open(joinpath(tmp,"output"),"w+") do log
-            ok = success(pipeline(cmd,stdout=log,stderr=log))
-            return (state=ok ? :passed : :failed, detail=battery_detail(log,ok))
+            return battery_run(cmd,log,timer)
         end
     end
 end
@@ -130,17 +156,18 @@ function battery_selection(rows,cells)
 end
 
 """
-    run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, interactive_threads=0, committed=false, expected=nothing, cells=nothing)
+    run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, interactive_threads=0, timeout=0, committed=false, expected=nothing, cells=nothing)
 
 Run trusted packages only. Each cell has its own source snapshot and writable depot.
 Use cells=["Member:bounds"] to run a subset with the full workspace graph.
 This is not a security sandbox. Supply the reviewed plan as expected to detect changes.
 """
-function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, interactive_threads=0, committed=false, expected=nothing, progress=identity, cells=nothing)
+function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, interactive_threads=0, timeout=0, committed=false, expected=nothing, progress=identity, cells=nothing)
     jobs isa Int && threads isa Int && interactive_threads isa Int &&
         1 <= jobs <= 32 && 1 <= threads <= 64 && 0 <= interactive_threads <= 64-threads ||
         invalid("Expected 1–32 jobs and 1–64 total Julia threads per job")
     pools = interactive_threads == 0 ? string(threads) : string(threads,",",interactive_threads)
+    timer = battery_timer(timeout)
     rows = battery_plan(name; root, instances, committed)
     isnothing(expected) || expected == rows || invalid("Test plan changed. Refresh before running.")
     selected = battery_selection(rows,cells)
@@ -152,7 +179,7 @@ function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1,
         @async for i in pending
             row = selected[i]
             outcome = try
-                row.state == :ready ? battery_cell(row,pools,rows) : (state=row.state,detail="")
+                row.state == :ready ? battery_cell(row,pools,rows,timer) : (state=row.state,detail="")
             catch e
                 e isa InterruptException && rethrow()
                 (state=:failed,detail=cli_diagnostic(e))
@@ -171,7 +198,7 @@ function battery_cli(args,io)
     name = args[index]
     instances, requested = String[], String[]
     committed = false
-    jobs = pin = pools = nothing
+    jobs = pin = pools = timeout = nothing
     i = index+1
     while i <= length(args)
         arg = args[i]
@@ -183,6 +210,9 @@ function battery_cli(args,io)
         elseif !plan && arg == "--jobs" && jobs === nothing && i < length(args)
             i += 1
             jobs = parse(Int,args[i])
+        elseif !plan && arg == "--timeout" && timeout === nothing && i < length(args)
+            i += 1
+            timeout = parse(Int,args[i])
         elseif !plan && arg == "--threads" && pools === nothing && i < length(args)
             i += 1
             occursin(r"^[0-9]{1,2}(,[0-9]{1,2})?$",args[i]) || invalid(USAGE)
@@ -206,13 +236,18 @@ function battery_cli(args,io)
     cells === nothing || println(io,"Selected ",length(selected)," of ",length(expected)," cells")
     println(io,"Workspace pin ",digest)
     threads = something(pools,[1])
-    rows = plan ? selected : run_battery(name;instances,jobs=something(jobs,1),committed,expected,cells,
-        threads=first(threads),interactive_threads=get(threads,2,0))
-    for row in rows
+    function report(row)
         println(io,row.member," ",row.instance," ",row.head," ",row.state,committed && row.dirty ? " (local edits excluded)" : "")
         row.state == :failed && println(io,row.detail)
+        flush(io)
     end
-    return plan || (any(r -> r.state == :passed,rows) &&
+    if plan
+        foreach(report,selected)
+        return 0
+    end
+    rows = run_battery(name;instances,jobs=something(jobs,1),committed,expected,cells,
+        threads=first(threads),interactive_threads=get(threads,2,0),timeout=something(timeout,0),progress=report)
+    return (any(r -> r.state == :passed,rows) &&
         all(r -> r.state in (:passed,:no_suite),rows)) ? 0 : 1
 end
 
