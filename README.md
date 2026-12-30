@@ -42,6 +42,10 @@ files must match. A complete release is verified and left untouched.
 Run `ramure init` from anywhere in a clone to add a minimal [ramure] section
 to the root Project.toml. Review the unstaged change before committing.
 Existing settings are preserved. Preview with `ramure init --dry-run`.
+To apply only the action you reviewed, copy the identifier printed after
+`Review` and run `ramure init --expect PIN`, replacing `PIN` with that identifier.
+Keep the same mode flags for both commands. If the proposed action changes
+or the shared file has been edited, preview again before applying.
 
 When sharing is unsafe (for example during a conflict), Ramure explains why
 and registers the clone locally with `ramure.schema=1` in Git configuration.

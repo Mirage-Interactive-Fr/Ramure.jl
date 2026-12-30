@@ -109,3 +109,29 @@ end
         end
     end
 end
+
+@testset "Reviewed initialization cannot switch target or overwrite edits" begin
+    mktempdir() do root
+        run(`git init -q -b main $root`)
+        file = joinpath(root,"Project.toml")
+        write(file,"[deps]\n")
+        plan = init_repo!(root;dry_run=true)
+        @test plan.action == :append
+        write(file,"[deps]\n# edit\n")
+        @test_throws ArgumentError init_repo!(root;expected=plan.pin)
+        @test read(file,String) == "[deps]\n# edit\n"
+        @test Ramure.local_schema(root) == "absent"
+        write(file,"[")
+        localplan = init_repo!(root;dry_run=true)
+        @test localplan.action == :enable
+        @test_throws ArgumentError init_repo!(root;expected=plan.pin)
+        @test Ramure.local_schema(root) == "absent"
+        @test init_repo!(root;shared=false,expected=localplan.pin).action == :enable
+        @test read(file,String) == "["
+        write(file,"[deps]\n")
+        cd(root) do
+            @test Ramure.cli(["init","--expect",plan.pin],IOBuffer()) == 0
+            @test init_repo!(root;dry_run=true).action == :unchanged
+        end
+    end
+end
