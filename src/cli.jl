@@ -119,7 +119,7 @@ function cli(args, io)
         catalogue = length(args) == 3 ? TOML.parsefile(args[3]) : nothing
         project = joinpath(realpath(pwd()),"Project.toml")
         result = qualification_status(read(manifest),catalogue;profile=args[2],
-            project=dirname(manifest) == dirname(project) ? read(project) : nothing)
+            project=dirname(manifest) == dirname(project) ? read(project) : nothing,root=dirname(project))
         println(io,result.state," ",result.digest," ",something(result.evidence,""))
         return result.state === :matched ? 0 : 1
     elseif args == ["doctor"]

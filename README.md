@@ -75,6 +75,10 @@ runner without publishing credentials. It writes a new catalogue only after
 the test entry returns successfully and the input files still match. Use
 a unique evidence identifier that points to retained CI logs. Review the
 embedded manifest before distributing the catalogue through a trusted channel.
+For a project with a test target or a test project, Ramure calls
+`Pkg.test(; allow_reresolve=false)` so Julia loads the declared test
+dependencies without relaxing the lock. Use the actual Editor profile
+(for example `dev`) when generating a catalogue for an application.
 
 Run `ramure qualification PROFILE CATALOGUE` against a trusted TOML catalogue.
 A zero exit status requires a passing record for the exact manifest bytes,
@@ -86,9 +90,11 @@ the project file digest in `project_sha256`.
 
 Trust in the publisher comes from the distribution channel. A receipt covers
 the dependency selection. Application code can still change after the test.
-The only allowed local path is `.` for the owning project with matching
-name, UUID, version and Project.toml digest. Other local sources require
-separate qualification.
+Allowed local paths are `.` for the owning project and declared Julia
+workspace members inside its directory. Their names, UUIDs and versions
+must match the manifest. The receipt binds every member's Project.toml,
+including unnamed test environments, through `workspace_sha256`.
+External or linked member projects need separate qualification.
 
 ## Inspect a project
 

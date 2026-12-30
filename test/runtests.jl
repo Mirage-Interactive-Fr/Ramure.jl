@@ -1170,3 +1170,25 @@ end
         end
     end
 end
+
+@testset "Qualification binds workspace test and application projects" begin
+    mktempdir() do directory
+        root = realpath(directory)
+        cd(root) do
+            id = "daed31ca-d7b0-43d6-a9a2-ce1f01fc4233"
+            write("Project.toml","name='Demo'\nuuid='$id'\nversion='1.0.0'\n[workspace]\nprojects=['test','app']\n")
+            write(joinpath(mkdir("src"),"Demo.jl"),"module Demo end")
+            write(joinpath(mkdir("app"),"Project.toml"),"name='Child'\nuuid='8ac55285-330e-46ff-955b-e6b85013cbb4'\nversion='1.0.0'\n")
+            write(joinpath(mkdir("app/src"),"Child.jl"),"module Child end")
+            write(joinpath(mkdir("test"),"Project.toml"),"[deps]\nDemo='$id'\n")
+            write("test/runtests.jl","@assert basename(dirname(Base.active_project())) == \"test\"")
+            run(Ramure.julia_command(root,["-e","using Pkg; Pkg.resolve(;io=devnull)"]))
+            dest = joinpath(root,"receipt.toml")
+            @test qualify!("ci","run/42",dest) == dest
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 0
+            open(io->println(io,"# changed"),"test/Project.toml","a")
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 1
+            @test_throws ArgumentError Ramure.qualification_members(root,Dict("workspace"=>Dict("projects"=>["../other"])))
+        end
+    end
+end
