@@ -77,6 +77,31 @@ function battery_command(row,rows,tmp,bounds)
     return Cmd(`$(child_julia()) --startup-file=no --history-file=no --project=$tmp -e $WORKSPACE_TEST -- $target $bounds`;dir=tmp)
 end
 
+# Keep the first failure visible even when Pkg appends a long stack trace.
+# Byte offsets remain valid for binary output and split UTF-8 characters.
+function battery_detail(io,passed)
+    size = position(seekend(io))
+    tail = max(0,size-8192)
+    clean(bytes) = join(c for c in String(bytes) if isvalid(c) && c != '\0')
+    if !passed && tail > 0
+        markers = ("ERROR:", "Test Failed", "Error During Test", "AssertionError", "LoadError:")
+        # Overlap adjacent blocks by more than the longest marker.
+        for offset in 0:65536:tail-1
+            chunk = String(read(seek(io,offset),65536+32))
+            limit = ncodeunits(chunk)+1
+            hit = minimum(first(something(findfirst(m,chunk),limit:limit)) for m in markers)
+            hit > ncodeunits(chunk) && continue
+            failure = offset+hit-1
+            failure >= tail && break
+            start = max(0,failure-256)
+            excerpt = clean(read(seek(io,start),4096))
+            ending = clean(read(seek(io,size-4032),4032))
+            return excerpt*"\n… [output omitted] …\n"*ending
+        end
+    end
+    return clean(read(seek(io,tail)))
+end
+
 function battery_cell(row, threads, rows)
     mktempdir() do tmp
         separator = Sys.iswindows() ? ";" : ":"
@@ -89,9 +114,7 @@ function battery_cell(row, threads, rows)
             "RAMURE_INSTANCE"=>row.instance, "TMPDIR"=>tmp, "TEMP"=>tmp, "TMP"=>tmp)
         open(joinpath(tmp,"output"),"w+") do log
             ok = success(pipeline(cmd,stdout=log,stderr=log))
-            seekend(log)
-            seek(log,max(0,position(log)-8192))
-            return (state=ok ? :passed : :failed, detail=read(log,String))
+            return (state=ok ? :passed : :failed, detail=battery_detail(log,ok))
         end
     end
 end

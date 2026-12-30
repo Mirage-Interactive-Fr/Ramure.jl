@@ -98,3 +98,17 @@ end
         @test !isfile(joinpath(root,"Manifest.toml"))
     end
 end
+
+@testset "Bounded diagnostics keep the first failure and final summary" begin
+    detail(s,ok=false) = Ramure.battery_detail(IOBuffer(s),ok)
+    @test detail("short") == "short"
+    @test detail("a\0b") == "ab"
+    log = "α"^32767 * "ERROR: première erreur\n" * "🌿"^5000 * "last line"
+    excerpt = detail(log)
+    @test occursin("ERROR: première erreur",excerpt)
+    @test endswith(excerpt,"last line")
+    @test isvalid(excerpt) && ncodeunits(excerpt) <= 8192
+    @test !occursin("ERROR:",detail(log,true))
+    @test detail("x"^12000 * "Test Failed") == "x"^(8192-11) * "Test Failed"
+    @test occursin("LoadError:",detail("a"^81 * "\xffLoadError:" * "b"^9000))
+end
