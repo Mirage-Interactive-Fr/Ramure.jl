@@ -993,3 +993,38 @@ end
 end
 include("battery.jl")
 include("documentation.jl")
+
+@testset "Initial package publication at its declared version" begin
+    for (version,integrated,mode) in (("0.0.1",false,:local),("0.1.0",true,:local),("0.1.0",true,:registry))
+        mktempdir() do parent
+            root = repo(parent,"Example")
+            git(args...) = Ramure.git(root,args...)
+            file = joinpath(root,"Project.toml")
+            write(file,replace(read(file,String),"0.5.2"=>version))
+            git("commit","-qam","declare version")
+            git("branch","-f","main","HEAD")
+            integrated && git("commit","--allow-empty","-qm","integrated work")
+            git("switch","-qc","feature/local")
+            remote = joinpath(parent,"origin.git")
+            git("clone","-q","--bare",root,remote)
+            git("remote","set-url","origin",remote)
+            git("fetch","-q","origin")
+            @test only(plan_release([root=>version])).proposed == VersionNumber(version)
+            integrated || @test only(release_matrix("local";root)).action == "none"
+            set_release!(root,"local","Example",version)
+            plan = release_matrix("local";root)
+            @test release_check(plan)
+            pin = release_pin("local",plan;root,tag_mode=mode)
+            publish() = publish!("local";root,tag_mode=mode,expected=pin,validate=Returns(true))
+            Ramure.git(remote,"tag","v$version","main")
+            @test_throws ArgumentError publish()
+            Ramure.git(remote,"tag","-d","v$version")
+            publish()
+            @test git("rev-parse","main") == git("rev-parse","dev")
+            @test git("tag","--list") == (mode == :local ? "v$version" : "")
+            @test_throws ArgumentError plan_release([root=>version])
+            @test_throws ArgumentError release_check(release_matrix("local";root))
+            @test push_review("local",:publish;root) !== nothing
+        end
+    end
+end

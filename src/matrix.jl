@@ -55,7 +55,9 @@ function set_release!(root, name, package, choice; expected=nothing)
         if isdigit(first(action))
             rows = release_matrix(name; root, choices=Dict(package=>action))
             row = only(filter(r -> r.name == package, rows))
-            check_version_floor(row.root, row.previous, row.proposed, invalid)
+            row.proposed == row.previous && row.prepared != row.previous &&
+                invalid("Initial version must match the integrated version")
+            check_version_floor(row.root, row.previous, row.proposed, invalid; kind=row.kind, base=row.base)
         end
         settings = isfile(file) ? TOML.parsefile(file) : Dict{String,Any}()
         settings[package] = action
@@ -64,8 +66,9 @@ function set_release!(root, name, package, choice; expected=nothing)
     return file
 end
 
-function check_version_floor(root, previous, proposed, report; applied_tag=nothing)
-    proposed > previous || report("Version must increase beyond $previous")
+function check_version_floor(root, previous, proposed, report; kind, base, applied_tag=nothing)
+    proposed > previous || (proposed == previous && first_package_version(root,kind,base,applied_tag)) ||
+        report("Version must increase beyond $previous")
     for tag in split(git(root, "tag", "--list", "v*"), '\n'; keepempty=false)
         tag == applied_tag && continue
         v = tryparse(VersionNumber, tag[2:end])
@@ -215,8 +218,9 @@ function matrix_row(root, choices, recovery=nothing)
     end
     blockers = String[]
     if action != "none"
-        base == tip && push!(blockers, "No integrated work")
-        check_version_floor(root, previous, proposed, message -> push!(blockers, message); applied_tag)
+        base == tip && !(previous == proposed && first_package_version(root,project.kind,base,applied_tag)) &&
+            push!(blockers, "No integrated work")
+        check_version_floor(root, previous, proposed, message -> push!(blockers, message); kind=project.kind, base, applied_tag)
         proposed == prepared || push!(blockers, "Prepare version $proposed on $dev (currently $prepared)")
     end
     return ReleaseRow(root, project.name, project.kind, dev, mainline, base, tip, previous, prepared,
@@ -342,7 +346,7 @@ function check_publication(row, origin, candidate)
     current = (headref(root, mainline), headref(root, dev))
     inspect_repo(root).dirty && invalid("Dirty checkout at $root")
     if !isempty(candidate)
-        git(root, "show", "-s", "--format=%P", candidate) == "$base $tip" ||
+        git(root, "show", "-s", "--format=%P", candidate) == (base == tip ? base : "$base $tip") ||
             invalid("Bad release parents")
         git(root,"rev-parse","$candidate^{tree}") == git(root,"rev-parse","$tip^{tree}") ||
             invalid("Bad release tree")
@@ -458,8 +462,9 @@ function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mo
         recheck()
         for r in items
             check_publication(r, origins[r["root"]], "")
-            r["candidate"] = git(r["root"], "commit-tree", r["tip"] * "^{tree}", "-p",
-                                 r["base"], "-p", r["tip"], "-m", "Release " * r["tag"])
+            parents = r["base"] == r["tip"] ? ["-p",r["base"]] : ["-p",r["base"],"-p",r["tip"]]
+            r["candidate"] = git(r["root"], "commit-tree", r["tip"] * "^{tree}",
+                                 parents..., "-m", "Release " * r["tag"])
         end
         validate(deepcopy(items)) === true || invalid("Publication qualification failed")
         return mkpidlock(release_file(root,name) * ".lock"; wait=false) do

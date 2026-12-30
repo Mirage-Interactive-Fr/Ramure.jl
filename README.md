@@ -318,8 +318,15 @@ ramure release set navigation Physics patch
 ramure release check navigation
 ```
 
+A new Julia package can publish its declared version (for example 0.1.0)
+without incrementing it. When main and dev already point to the same commit,
+select the package explicitly with `ramure release set navigation Physics 0.1.0`.
+An unchanged package is otherwise skipped. Use a full clone with tags.
+Ramure checks local version tags and release commits, then checks origin tags
+before publication. Verify registry availability separately.
+
 The matrix compares the current publication commit to the integrated
-Project.toml. A version entered by hand must increase and agree with the
+Project.toml. After the first release, a version must increase and match the
 prepared project version. Blockers include dependency UUID disagreement,
 missing or incompatible bounds among members, tags and development paths.
 A proposal never rewrites another package's compatibility entries.
