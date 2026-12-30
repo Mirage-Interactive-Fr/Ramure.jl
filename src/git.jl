@@ -124,7 +124,7 @@ function sync_status(dir=pwd())
     upstream = isempty(branch) ? "" : git(root,"for-each-ref","--format=%(upstream)","refs/heads/"*branch)
     tip = isempty(upstream) ? "" : git(root,"rev-parse","--revs-only",upstream)
     ahead = behind = 0
-    environment = false
+    environment_files = String[]
     state = if isempty(head)
         :unborn
     elseif isempty(branch)
@@ -140,13 +140,14 @@ function sync_status(dir=pwd())
     else
         ahead,behind = parse.(Int,split(git(root,"rev-list","--left-right","--count",head*"..."*tip)))
         if behind > 0
-            environment = !isempty(git(root,"diff","--no-ext-diff","--no-textconv","--name-only",head,tip,
-                "--",":(glob)**/Project.toml",":(glob)**/Manifest*.toml",":(glob)**/JuliaProject.toml",":(glob)**/JuliaManifest*.toml"))
+            paths = git(root,"diff","--no-ext-diff","--no-textconv","--no-renames","--name-only","-z",head,tip,
+                "--",":(glob)**/Project.toml",":(glob)**/Manifest*.toml",":(glob)**/JuliaProject.toml",":(glob)**/JuliaManifest*.toml")
+            append!(environment_files,split(paths,'\0';keepempty=false))
         end
         behind == 0 ? :ahead : ahead == 0 ? :behind : :diverged
     end
     pin = bytes2hex(sha256(join((root,branch,head,upstream,tip),'\0')))
-    return (;root,branch,head,upstream,tip,ahead,behind,state,environment,pin)
+    return (;root,branch,head,upstream,tip,ahead,behind,state,environment=!isempty(environment_files),environment_files,pin)
 end
 
 """Fetch remote refs only. No recursive submodule updates or working tree changes."""

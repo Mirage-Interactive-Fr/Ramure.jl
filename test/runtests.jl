@@ -1104,10 +1104,17 @@ end
         @test plan.state == :behind && plan.behind == 1 && !plan.environment
         @test !isfile(joinpath(root,"code.jl"))
         write(joinpath(source,"Manifest-v1.13.toml"),"# test")
+        write(joinpath(mkdir(joinpath(source,"package A")),"JuliaProject.toml"),"[deps]")
         team("add",".")
         team("commit","-qm","environment")
         next = fetch_updates!(root)
         @test next.environment && next.behind == 2
+        @test next.environment_files == ["Manifest-v1.13.toml","package A/JuliaProject.toml"]
+        cd(root) do
+            output = IOBuffer()
+            @test Ramure.cli(["plan","sync"],output) == 0
+            @test occursin("package A/JuliaProject.toml",String(take!(output)))
+        end
         @test_throws ArgumentError sync_branch!(root;expected=plan.pin)
         write(joinpath(root,"untracked"),"keep")
         @test_throws ArgumentError sync_branch!(root;expected=next.pin)

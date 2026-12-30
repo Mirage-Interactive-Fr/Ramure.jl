@@ -110,6 +110,9 @@ function cli(args, io)
         plan = first(args) == "fetch" ? fetch_updates!() : first(args) == "sync" ? sync_branch!(;expected=args[3]) : sync_status()
         println(io,plan.state," ",plan.branch," ",plan.upstream," ahead=",plan.ahead," behind=",plan.behind)
         plan.environment && println(io,"Julia environment files differ")
+        for path in plan.environment_files
+            println(io,"  ",escape_string(path))
+        end
         plan.state == :behind && println(io,"Review ",plan.pin)
     elseif length(args) == 4 && first(args) == "qualify"
         println(io,qualify!(args[2],args[3],args[4]))
