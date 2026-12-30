@@ -1108,3 +1108,21 @@ end
         @test sync_status(root).state == :detached
     end
 end
+
+@testset "Qualification matches a complete lock and execution context" begin
+    bytes = collect(codeunits("manifest_format = \"2.0\"\njulia_version = \"$VERSION\"\n"))
+    check(catalogue;kwargs...) = qualification_status(bytes,catalogue;profile="ci",kwargs...)
+    baseline = check(nothing)
+    @test baseline.state === :no_catalogue
+    row = Dict{String,Any}("manifest_sha256"=>baseline.digest,"julia"=>string(VERSION),
+        "platform"=>Sys.MACHINE,"profile"=>"ci","passed"=>true,"evidence"=>"run/123")
+    catalog = Dict("schema"=>1,"runs"=>[row])
+    @test check(catalog).evidence == "run/123"
+    @test check(catalog;platform="other").state === :unverified
+    @test check(catalog;julia=v"1.0.0").state === :runtime_mismatch
+    @test qualification_status(bytes,catalog;profile="other").state === :unverified
+    append!(bytes,codeunits("# changed"))
+    @test check(catalog).state === :unverified
+    append!(bytes,codeunits("\n[[deps.Local]]\npath = \"local\"\n"))
+    @test check(catalog).state === :local_sources
+end

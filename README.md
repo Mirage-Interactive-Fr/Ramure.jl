@@ -61,6 +61,20 @@ Only clean fast-forwards are supported. Diverged branches need manual review.
 This operation synchronizes Git only. Run `ramure doctor` to inspect the new
 Julia metadata before instantiating the team manifest.
 
+## Check a qualification receipt
+
+Run `ramure qualification PROFILE CATALOGUE` against a trusted TOML catalogue.
+A zero exit status requires a passing record for the exact manifest bytes,
+Julia version, platform (Sys.MACHINE) and profile. The catalogue uses
+`schema = 1` and an array of `[[runs]]` containing `manifest_sha256`, `julia`,
+`platform`, `profile`, `passed` and an `evidence` identifier. Distribution
+records for Editor also carry the full manifest text in `manifest` and
+the project file digest in `project_sha256`.
+
+A match verifies correspondence, not publisher identity. Supply only a
+catalogue from a trusted distribution. Local path sources require separate
+qualification because their contents can change without altering the manifest.
+
 ## Inspect a project
 
 Run these commands from a project root.
