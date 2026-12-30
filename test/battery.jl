@@ -143,10 +143,18 @@ end
             result = Ramure.battery_run(`sh -c "echo started; sleep 30"`,io,timer)
             @test result.state === :failed
             @test occursin("Time limit 1s",result.detail)
+            @test result.timed_out && result.elapsed_ms >= 1000
             @test occursin("started",result.detail)
+        end
+        for code in (124,137)
+            mktemp() do file,io
+                result = Ramure.battery_run(`sh -c $("exit $code")`,io,timer)
+                @test result.state === :failed && !result.timed_out
+            end
         end
         mktemp() do file,io
             result = Ramure.battery_run(`echo finished`,io,timer)
+            @test !result.timed_out && result.elapsed_ms >= 0
             @test result.state === :passed
             @test occursin("finished",result.detail)
         end

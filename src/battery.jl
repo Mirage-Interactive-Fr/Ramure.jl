@@ -119,14 +119,17 @@ function battery_run(cmd,log,timer)
         path,seconds = timer
         cmd = Cmd(Cmd([path,"--kill-after=5s",string(seconds,"s"),cmd.exec...]);dir=cmd.dir,env=cmd.env)
     end
+    start = time_ns()
     child = run(pipeline(ignorestatus(cmd),stdout=log,stderr=log))
+    elapsed_ms = Int((time_ns()-start) ÷ 1_000_000)
     ok = success(child)
     detail = battery_detail(log,ok)
-    if timer !== nothing && child.exitcode in (124,137)
+    timed_out = timer !== nothing && child.exitcode == 124 && elapsed_ms >= last(timer)*1000
+    if timed_out
         prefix = "Time limit $(last(timer))s · timeout exit $(child.exitcode)\n"
         detail = prefix*detail
     end
-    return (;state=ok ? :passed : :failed, detail)
+    return (;state=ok ? :passed : :failed, detail, elapsed_ms, timed_out)
 end
 
 function battery_cell(row, threads, rows,timer=nothing)
@@ -160,6 +163,7 @@ end
 
 Run trusted packages only. Each cell has its own source snapshot and writable depot.
 Use cells=["Member:bounds"] to run a subset with the full workspace graph.
+Results include elapsed_ms for the child process (nothing if not launched) and timed_out.
 This is not a security sandbox. Supply the reviewed plan as expected to detect changes.
 """
 function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, interactive_threads=0, timeout=0, committed=false, expected=nothing, progress=identity, cells=nothing)
@@ -184,7 +188,7 @@ function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1,
                 e isa InterruptException && rethrow()
                 (state=:failed,detail=cli_diagnostic(e))
             end
-            results[i] = merge(row,outcome)
+            results[i] = merge(row,(;elapsed_ms=nothing,timed_out=false),outcome)
             progress(results[i])
         end
     end
@@ -237,7 +241,8 @@ function battery_cli(args,io)
     println(io,"Workspace pin ",digest)
     threads = something(pools,[1])
     function report(row)
-        println(io,row.member," ",row.instance," ",row.head," ",row.state,committed && row.dirty ? " (local edits excluded)" : "")
+        duration = isnothing(get(row,:elapsed_ms,nothing)) ? "" : " · $(row.elapsed_ms) ms"
+        println(io,row.member," ",row.instance," ",row.head," ",row.state,committed && row.dirty ? " (local edits excluded)" : "",duration)
         row.state == :failed && println(io,row.detail)
         flush(io)
     end
