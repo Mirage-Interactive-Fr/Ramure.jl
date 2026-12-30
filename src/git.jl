@@ -101,6 +101,7 @@ plan_checkout(feature::AbstractString, members) = _checkout_rows(feature, member
 
 function _checkout_rows(feature, members, reviewed_bases)
     isempty(feature) && invalid("Missing feature name")
+    startswith(feature,"-") && invalid("Feature names cannot start with a dash")
     startswith(feature, "feature/") && invalid("Pass the feature name without feature/")
     rows = Checkout[]
     seen = Set{String}()
