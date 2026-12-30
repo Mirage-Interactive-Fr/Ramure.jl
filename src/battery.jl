@@ -119,24 +119,36 @@ function battery_cell(row, threads, rows)
     end
 end
 
+function battery_selection(rows,cells)
+    cells === nothing && return rows
+    cells isa AbstractVector && !isempty(cells) && allunique(cells) ||
+        invalid("Select distinct member:instance pairs")
+    requested = Set(cells)
+    selected = filter(r -> string(r.member,":",r.instance) in requested,rows)
+    length(selected) == length(requested) || invalid("Unknown test member or instance")
+    return selected
+end
+
 """
-    run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, committed=false, expected=nothing)
+    run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, committed=false, expected=nothing, cells=nothing)
 
 Run trusted packages only. Each cell has its own source snapshot and writable depot.
+Use cells=["Member:bounds"] to run a subset with the full workspace graph.
 This is not a security sandbox. Supply the reviewed plan as expected to detect changes.
 """
-function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, committed=false, expected=nothing, progress=identity)
+function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, committed=false, expected=nothing, progress=identity, cells=nothing)
     jobs isa Int && threads isa Int && 1 <= jobs <= 32 && 1 <= threads <= 64 ||
         invalid("Expected 1–32 jobs and 1–64 Julia threads")
     rows = battery_plan(name; root, instances, committed)
     isnothing(expected) || expected == rows || invalid("Test plan changed. Refresh before running.")
-    results = Vector{NamedTuple}(undef,length(rows))
-    pending = Channel{Int}(length(rows))
-    foreach(i -> put!(pending,i),eachindex(rows))
+    selected = battery_selection(rows,cells)
+    results = Vector{NamedTuple}(undef,length(selected))
+    pending = Channel{Int}(length(selected))
+    foreach(i -> put!(pending,i),eachindex(selected))
     close(pending)
-    @sync for _ in 1:min(jobs,length(rows))
+    @sync for _ in 1:min(jobs,length(selected))
         @async for i in pending
-            row = rows[i]
+            row = selected[i]
             outcome = try
                 row.state == :ready ? battery_cell(row,threads,rows) : (state=row.state,detail="")
             catch e
@@ -155,16 +167,39 @@ function battery_cli(args,io)
     index = plan ? 3 : 2
     length(args) >= index || invalid(USAGE)
     name = args[index]
-    instances = args[index+1:end]
-    committed = "--committed" in instances
-    filter!(!=("--committed"),instances)
-    jobs = 1
-    if !plan && length(instances) >= 2 && instances[end-1] == "--jobs"
-        jobs = parse(Int,pop!(instances))
-        pop!(instances)
+    instances, requested = String[], String[]
+    committed = false
+    jobs = pin = nothing
+    i = index+1
+    while i <= length(args)
+        arg = args[i]
+        if arg == "--committed" && !committed
+            committed = true
+        elseif arg == "--only" && i < length(args)
+            i += 1
+            push!(requested,args[i])
+        elseif !plan && arg == "--jobs" && jobs === nothing && i < length(args)
+            i += 1
+            jobs = parse(Int,args[i])
+        elseif !plan && arg == "--expect" && pin === nothing && i < length(args)
+            i += 1
+            pin = args[i]
+        elseif startswith(arg,"--")
+            invalid(USAGE)
+        else
+            push!(instances,arg)
+        end
+        i += 1
     end
     isempty(instances) && push!(instances,"default")
-    rows = plan ? battery_plan(name;instances,committed) : run_battery(name;instances,jobs,committed)
+    cells = isempty(requested) ? nothing : requested
+    expected = battery_plan(name;instances,committed)
+    selected = battery_selection(expected,cells)
+    digest = battery_pin(expected)
+    pin === nothing || pin == digest || invalid("Test plan changed. Refresh before running.")
+    cells === nothing || println(io,"Selected ",length(selected)," of ",length(expected)," cells")
+    println(io,"Workspace pin ",digest)
+    rows = plan ? selected : run_battery(name;instances,jobs=something(jobs,1),committed,expected,cells)
     for row in rows
         println(io,row.member," ",row.instance," ",row.head," ",row.state,committed && row.dirty ? " (local edits excluded)" : "")
         row.state == :failed && println(io,row.detail)

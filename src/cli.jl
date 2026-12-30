@@ -22,8 +22,8 @@ ramure checkout NAME [--isolated] [--dry-run]
 ramure resume NAME
 ramure resume publication NAME --expect PIN
 ramure check [--ci]
-ramure plan test FEATURE [INSTANCE ...] [--committed]
-ramure test FEATURE [INSTANCE ...] [--committed] [--jobs N]
+ramure plan test FEATURE [INSTANCE ...] [--committed] [--only MEMBER:INSTANCE ...]
+ramure test FEATURE [INSTANCE ...] [--committed] [--jobs N] [--only MEMBER:INSTANCE ...] [--expect PIN]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
 ramure plan push integrate|publish NAME [--isolated]
 ramure push integrate|publish NAME [--isolated] --expect PIN

@@ -530,6 +530,12 @@ ramure plan test qualification default bounds
 ramure test qualification default bounds --jobs 2
 ```
 
+To repeat selected cells, keep the same group, instances and local edit policy.
+Use `ramure plan test qualification default bounds --only Sample:bounds` with a real
+member name, then `ramure test qualification default bounds --only Sample:bounds --expect PIN`.
+Repeat `--only` for additional cells. The pin covers the full workspace plan, including
+repositories outside the selection. Only selected results count toward this exit status.
+
 Each instance runs `Pkg.test` on a private checkout of the member commit with a private
 writable depot. The default instance uses Julia's automatic bounds checks.
 The bounds instance forces checks on. Results follow dependency order even when

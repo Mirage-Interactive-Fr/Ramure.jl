@@ -95,6 +95,22 @@ end
         rows[2].state == :passed || println(rows[2].detail)
         @test getproperty.(rows,:state)==[:no_suite,:passed]
         @test all(r->r.workspace,rows)
+        plan = battery_plan("unit";root,committed=true)
+        retry = run_battery("unit";root,committed=true,expected=plan,cells=["Consumer:default"])
+        @test only(retry).state == :passed
+        @test only(retry).member == "Consumer"
+        @test_throws ArgumentError run_battery("unit";root,cells=String[])
+        @test_throws ArgumentError run_battery("unit";root,cells=["Consumer:bounds"])
+        @test_throws ArgumentError run_battery("unit";root,cells=fill("Consumer:default",2))
+        cd(root) do
+            output = IOBuffer()
+            args = ["test","unit","--only","Consumer:default","--committed"]
+            @test Ramure.cli(["plan";args],output) == 0
+            text = String(take!(output))
+            @test occursin("Selected 1 of 2 cells",text) && occursin(battery_pin(plan),text)
+            @test !occursin("Sibling default",text)
+            @test_throws ArgumentError Ramure.cli([args;"--expect";"stale"],output)
+        end
         @test !isfile(joinpath(root,"Manifest.toml"))
     end
 end
