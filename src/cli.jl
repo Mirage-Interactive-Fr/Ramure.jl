@@ -6,7 +6,7 @@ const CLI_VERSION = let project = joinpath(@__DIR__, "..", "Project.toml")
 end
 
 const USAGE = """
-ramure init [--shared] [--dry-run]
+ramure init [--local | --shared] [--dry-run]
 ramure status [julia]
 ramure docs [PAGE]
 ramure new script NAME [EXTRA ...]
@@ -49,12 +49,14 @@ function cli(args, io)
         println(io,USAGE)
     elseif first(args) == "init"
         flags = args[2:end]
-        allunique(flags) && all(x -> x in ("--shared","--dry-run"),flags) || invalid("Expected ramure init [--shared] [--dry-run]")
+        allunique(flags) && count(x -> x != "--dry-run",flags) <= 1 && all(x -> x in ("--local","--shared","--dry-run"),flags) || invalid("Expected ramure init [--local | --shared] [--dry-run]")
         dry_run = "--dry-run" in flags
-        result = init_repo!(; shared="--shared" in flags, dry_run)
+        shared = "--local" in flags ? false : "--shared" in flags ? true : nothing
+        result = init_repo!(; shared, dry_run)
         label = dry_run ? "Plan $(result.action)" :
             get((;enable="Enabled locally",create="Created",append="Added shared settings",unchanged="Already configured"),result.action,"Ramure")
         println(io,label," ",result.path)
+        hasproperty(result,:reason) && println(io,"Shared settings deferred. ",result.reason)
     elseif args == ["--version"]
         println(io, "ramure ", CLI_VERSION)
     elseif first(args) == "docs" && length(args) <= 2

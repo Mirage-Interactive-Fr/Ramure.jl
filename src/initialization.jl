@@ -2,13 +2,24 @@
 local_schema(dir) = git(dir,"config","--local","--default=absent","--get","ramure.schema")
 
 """
-    init_repo!(dir=pwd(); shared=false, dry_run=false)
+    init_repo!(dir=pwd(); shared=nothing, dry_run=false)
 
-Enable discovery in the clone's Git configuration, including bare and unborn
-repositories. With shared=true, prepare only the worktree's Project.toml.
-Neither mode stages files, changes refs, contacts origin or resolves Julia.
+Prepare shared settings when possible, otherwise register the clone locally
+and return the reason. Pass shared=true for strict shared mode or false for
+local registration only. No branch, index, remote or Julia environment changes.
 """
-function init_repo!(dir::AbstractString=pwd(); shared=false, dry_run=false)
+function init_repo!(dir::AbstractString=pwd(); shared::Union{Nothing,Bool}=nothing, dry_run=false)
+    if isnothing(shared)
+        try
+            return init_repo!(dir;shared=true,dry_run)
+        catch err
+            err isa Union{ArgumentError,TOML.ParserError,SystemError,Base.IOError} || rethrow()
+            fallback = init_repo!(dir;shared=false,dry_run)
+            reason = err isa TOML.ParserError ? "Invalid Project.toml" :
+                     err isa ArgumentError ? err.msg : "Cannot safely write Project.toml"
+            return (;fallback..., reason)
+        end
+    end
     if !shared
         root = common_dir(dir)
         schema = local_schema(dir)
@@ -19,10 +30,10 @@ function init_repo!(dir::AbstractString=pwd(); shared=false, dry_run=false)
         return (;path=root, action=schema == "1" ? :unchanged : :enable)
     end
     git(dir,"rev-parse","--is-inside-work-tree") == "true" ||
-        invalid("Shared settings require a working tree. Use ramure init for local activation.")
+        invalid("Shared settings require a working tree. Use ramure init --local for local activation.")
     root = realpath(git(dir,"rev-parse","--show-toplevel"))
     file = joinpath(root,"Project.toml")
-    islink(file) && invalid("Linked Project.toml. Use ramure init for local activation.")
+    islink(file) && invalid("Linked Project.toml. Use ramure init --local for local activation.")
     existing = ispath(file)
     existing && !isfile(file) && invalid("Expected a regular Project.toml")
     isempty(git(root,"ls-files","--unmerged","--","Project.toml")) ||

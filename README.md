@@ -39,29 +39,18 @@ files must match. A complete release is verified and left untouched.
 
 ## Start in an existing local repository
 
-Run `ramure init` from anywhere in the clone. This records `ramure.schema=1`
-in local Git configuration for discovery across its linked worktrees.
-It works before the first commit, without a remote, on any branch, in
-detached HEAD, during conflict resolution and in a bare repository. Repeat
-it safely. Use `ramure status` to see the local registration. Existing
-projects with shared settings continue to work without registration.
+Run `ramure init` from anywhere in a clone to add a minimal [ramure] section
+to the root Project.toml. Review the unstaged change before committing.
+Existing settings are preserved. Preview with `ramure init --dry-run`.
 
-```sh
-ramure init --dry-run
-ramure init
-ramure status
-ramure init --shared --dry-run
-ramure init --shared
-```
-
-The separate shared command adds a minimal `[ramure]` section with schema 1
-to the repository root's Project.toml, creating it when needed. It preserves
-existing settings and leaves the change unstaged for review. Resolve
-conflicts and complete any Git operation before editing shared settings.
-Neither command creates branches, stages files, synchronizes a remote or
-installs packages. Checkout, integration and publication keep their own
-preconditions. Remove only the local registration with
+When sharing is unsafe (for example during a conflict), Ramure explains why
+and registers the clone locally with `ramure.schema=1` in Git configuration.
+Run the same command again after resolving the issue. Local registration is
+shared by linked worktrees and can be removed with
 `git config --local --unset ramure.schema`.
+Use `--local` to leave the working tree untouched or `--shared` to require
+shared settings without fallback. Initialization needs no remote or commit.
+It never stages files, changes branches or installs dependencies.
 
 ## Inspect a project
 
