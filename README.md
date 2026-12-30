@@ -437,6 +437,19 @@ After an interruption, use `ramure resume navigation --isolated --expect PIN`
 with the original digest. Omit `--isolated` throughout for an in-place group.
 A remote, dirty, or occupied branch discrepancy requires inspection before retrying.
 
+For a second local integration before sending any changes, use the same explicit
+option in both steps. The local integration branch must descend from the cached
+origin revision, which Ramure also checks against the server.
+
+```sh
+ramure plan integrate navigation --isolated --local-ahead
+ramure integrate navigation --test --isolated --local-ahead --expect PIN
+```
+
+Review both commit IDs for each repository. The digest covers both. Resume with
+the original digest as above. Ramure rejects a push of this local-only operation.
+This option still requires read access to each origin.
+
 To send the completed integration, review the destinations and commits first.
 Each push has its own digest. Send the integration before preparing a publication,
 which replaces the local operation journal.

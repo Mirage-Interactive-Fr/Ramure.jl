@@ -43,6 +43,7 @@ function push_plan(name, mode, root, group)
     if mode === :publish
         recovery_review(name,root,group,data)
     elseif mode === :integrate
+        any(r -> haskey(r,"remote_base"),items) && invalid("Local-only integrations cannot be pushed")
         get(data,"review",nothing) == integration_pin(name,group,items) ||
             invalid("Push requires a reviewed integration")
         [r["root"] for r in items] == first.(group) || invalid("Integration members changed")

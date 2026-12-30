@@ -97,8 +97,19 @@ function verify_origin(root, origin, dev, base, branch, tip; require_branch=fals
     end
 end
 
-function prepare(name, members, mode)
-    rows = plan_checkout(name, members)
+function prepare(name, members, mode; local_ahead=false)
+    pins = Dict{String,Pair{String,String}}()
+    if local_ahead
+        mode == "integrate" || invalid("Local bases require integration review")
+        for (root,origin) in members
+            haskey(pins,origin) && invalid("Duplicate origin in local review")
+            dev = read_project(root).integration
+            check_branch(root,dev)
+            remote = git(root,"rev-parse","--verify","refs/remotes/origin/$dev")
+            pins[origin] = remote => headref(root,dev)
+        end
+    end
+    rows = _checkout_rows(name, members, pins)
     records = Dict{String,String}[]
     for (row, (_, origin)) in zip(rows, members)
         p = read_project(row.root)
@@ -109,10 +120,12 @@ function prepare(name, members, mode)
             row.tip != row.base || invalid("No changes to integrate in $(row.root)")
             occupied(row.root, p.integration) && invalid("Integration branch is in use at $(row.root)")
         end
-        verify_origin(row.root, origin, p.integration, row.base, row.branch, row.tip)
+        remote = local_ahead ? first(pins[origin]) : row.base
+        verify_origin(row.root, origin, p.integration, remote, row.branch, row.tip)
         push!(records, Dict("root"=>row.root, "base"=>row.base, "tip"=>row.tip,
                             "previous"=>repo.branch, "previous_oid"=>repo.head,
                             "dev"=>p.integration, "branch"=>row.branch, "action"=>string(row.action)))
+        local_ahead && (last(records)["remote_base"] = remote)
     end
     return records
 end
@@ -145,14 +158,15 @@ function check_record(r, member, mode, name)
         return :done
     end
     current == base || invalid("Integration ref moved at $root")
-    row = checkout_row(p, branch, last(member))
+    reviewed = haskey(r,"remote_base") ? (r["remote_base"] => base) : nothing
+    row = checkout_row(p, branch, last(member);reviewed)
     row.tip == tip || invalid("Feature moved at $root")
     if mode == "checkout" && row.action == :current
         return :done
     end
     repo.branch == r["previous"] && repo.head == r["previous_oid"] ||
         invalid("Working copy changed at $root")
-    verify_origin(root, last(member), dev, base, branch, tip)
+    verify_origin(root, last(member), dev, get(r,"remote_base",base), branch, tip)
     if mode == "integrate"
         occupied(root, dev) && invalid("Integration branch is in use at $root")
         headref(root, branch) == tip || invalid("Missing feature")
@@ -215,6 +229,10 @@ function integration_pin(name, group, rows)
     length(group) == length(rows) || invalid("Integration group changed")
     io = IOBuffer()
     for ((_,origin),r) in zip(group,rows)
+        if haskey(r,"remote_base")
+            remote = r["remote_base"]
+            print(io,"local-ahead-v1:",ncodeunits(remote),':',remote)
+        end
         for value in ("integration-v1",name,origin,r["root"],r["dev"],r["base"],
                       r["branch"],r["tip"],r["previous"],r["previous_oid"])
             print(io,ncodeunits(value),':',value)
@@ -224,15 +242,16 @@ function integration_pin(name, group, rows)
 end
 
 """Preflight the ordered group against its origins without creating merge commits."""
-function integration_review(name, members=feature_members(name))
+function integration_review(name, members=feature_members(name); local_ahead=false)
     group = collect(members)
-    rows = prepare(name,group,"integrate")
+    rows = prepare(name,group,"integrate";local_ahead)
     return (;rows,pin=integration_pin(name,group,rows))
 end
 
-function start_group(name, members, mode, validate; expected=nothing)
+function start_group(name, members, mode, validate; expected=nothing, local_ahead=false)
+    local_ahead && isnothing(expected) && invalid("Local integration requires a review pin")
     group = collect(members)
-    rows = prepare(name, group, mode)
+    rows = prepare(name, group, mode;local_ahead)
     pin = mode == "integrate" ? integration_pin(name,group,rows) : nothing
     isnothing(expected) || expected == pin || invalid("Integration plan changed")
     file = journal(first(group).first)
@@ -240,7 +259,7 @@ function start_group(name, members, mode, validate; expected=nothing)
         if isfile(file)
             TOML.parsefile(file)["complete"] || invalid("An incomplete operation needs review")
         end
-        rows == prepare(name, group, mode) || invalid("Plan changed")
+        rows == prepare(name, group, mode;local_ahead) || invalid("Plan changed")
         if mode == "integrate"
             candidates!(rows)
             validate(deepcopy(rows)) === true || invalid("Candidate qualification failed")
@@ -256,7 +275,8 @@ end
 checkout!(name, members=feature_members(name)) = start_group(name, members, "checkout", nothing)
 
 """Merge a feature into unoccupied local integration branches after candidate validation."""
-integrate!(name, members=feature_members(name); validate, expected=nothing) = start_group(name, members, "integrate", validate; expected)
+integrate!(name, members=feature_members(name); validate, expected=nothing, local_ahead=false) =
+    start_group(name, members, "integrate", validate; expected, local_ahead)
 
 """Resume an interrupted local operation only if its participants and expected refs still match."""
 function resume!(name, members=feature_members(name); expected=nothing)
@@ -266,6 +286,8 @@ function resume!(name, members=feature_members(name); expected=nothing)
     return with_locks(group; recovering=file) do
         data = TOML.parsefile(file)
         data["name"] == name || invalid("Different pending feature")
+        any(r -> haskey(r,"remote_base"),data["rows"]) && isnothing(expected) &&
+            invalid("Local integration requires a review pin")
         if haskey(data,"review") || !isnothing(expected)
             data["mode"] == "integrate" && get(data,"review",nothing) == expected &&
                 expected == integration_pin(name,group,data["rows"]) ||
