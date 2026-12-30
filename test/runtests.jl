@@ -1143,3 +1143,30 @@ end
     append!(bytes,codeunits("\n[[deps.Local]]\npath = \"local\"\n"))
     @test check(catalog).state === :local_sources
 end
+
+@testset "CI qualification tests the actual root dependency environment" begin
+    mktempdir() do directory
+        root = realpath(directory)
+        cd(root) do
+            write("Project.toml","name = \"Demo\"\nuuid = \"daed31ca-d7b0-43d6-a9a2-ce1f01fc4233\"\nversion = \"1.0.0\"\n")
+            write(joinpath(mkdir("src"),"Demo.jl"),"module Demo end")
+            testfile = joinpath(mkdir("test"),"runtests.jl")
+            write(testfile,"@assert ENV[\"RAMURE_PROFILE\"] == \"ci\"\n@assert isempty(ARGS)")
+            run(Ramure.julia_command(root,["-e","using Pkg; Pkg.resolve(;io=devnull)"]))
+            dest = joinpath(root,"catalogue.toml")
+            @test Ramure.cli(["qualify","ci","build/42",dest],IOBuffer()) == 0
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 0
+            @test Ramure.cli(["qualification","other",dest],IOBuffer()) == 1
+            @test_throws ArgumentError qualify!("ci","run",dest)
+            write("Project.toml",read("Project.toml",String)*"# changed\n")
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 1
+            rm(dest)
+            write(testfile,"exit(0)")
+            @test_throws "did not complete" qualify!("ci","run",dest)
+            @test !ispath(dest)
+            write(testfile,"write(\"Project.toml\",\"[deps]\\n\")")
+            @test_throws "inputs changed" qualify!("ci","run",dest)
+            @test !ispath(dest)
+        end
+    end
+end

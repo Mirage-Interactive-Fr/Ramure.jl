@@ -9,6 +9,7 @@ const USAGE = """
 ramure init [--local | --shared] [--dry-run | --expect PIN]
 ramure status [julia]
 ramure doctor
+ramure qualify PROFILE EVIDENCE NEW_CATALOGUE
 ramure qualification PROFILE [CATALOGUE]
 ramure fetch
 ramure plan sync
@@ -110,11 +111,15 @@ function cli(args, io)
         println(io,plan.state," ",plan.branch," ",plan.upstream," ahead=",plan.ahead," behind=",plan.behind)
         plan.environment && println(io,"Julia environment files differ")
         plan.state == :behind && println(io,"Review ",plan.pin)
+    elseif length(args) == 4 && first(args) == "qualify"
+        println(io,qualify!(args[2],args[3],args[4]))
     elseif length(args) in (2,3) && first(args) == "qualification"
         manifest = julia_status().manifest
         isnothing(manifest) && invalid("No manifest selected")
         catalogue = length(args) == 3 ? TOML.parsefile(args[3]) : nothing
-        result = qualification_status(read(manifest),catalogue;profile=args[2])
+        project = joinpath(realpath(pwd()),"Project.toml")
+        result = qualification_status(read(manifest),catalogue;profile=args[2],
+            project=dirname(manifest) == dirname(project) ? read(project) : nothing)
         println(io,result.state," ",result.digest," ",something(result.evidence,""))
         return result.state === :matched ? 0 : 1
     elseif args == ["doctor"]

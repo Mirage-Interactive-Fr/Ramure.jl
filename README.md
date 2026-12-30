@@ -67,6 +67,15 @@ Julia metadata before instantiating the team manifest.
 
 ## Check a qualification receipt
 
+On a trusted CI runner, instantiate the locked environment in a clean checkout.
+Run `ramure qualify default ci/123 qualification.toml` to execute
+`test/runtests.jl` in a fresh Julia with `RAMURE_PROFILE=default`.
+The command runs project code with the runner's permissions. Use a disposable
+runner without publishing credentials. It writes a new catalogue only after
+the test entry returns successfully and the input files still match. Use
+a unique evidence identifier that points to retained CI logs. Review the
+embedded manifest before distributing the catalogue through a trusted channel.
+
 Run `ramure qualification PROFILE CATALOGUE` against a trusted TOML catalogue.
 A zero exit status requires a passing record for the exact manifest bytes,
 Julia version, platform (Sys.MACHINE) and profile. The catalogue uses
@@ -75,9 +84,11 @@ Julia version, platform (Sys.MACHINE) and profile. The catalogue uses
 records for Editor also carry the full manifest text in `manifest` and
 the project file digest in `project_sha256`.
 
-A match verifies correspondence, not publisher identity. Supply only a
-catalogue from a trusted distribution. Local path sources require separate
-qualification because their contents can change without altering the manifest.
+Trust in the publisher comes from the distribution channel. A receipt covers
+the dependency selection. Application code can still change after the test.
+The only allowed local path is `.` for the owning project with matching
+name, UUID, version and Project.toml digest. Other local sources require
+separate qualification.
 
 ## Inspect a project
 
