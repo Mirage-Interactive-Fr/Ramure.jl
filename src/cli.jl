@@ -8,6 +8,7 @@ end
 const USAGE = """
 ramure init [--local | --shared] [--dry-run]
 ramure status [julia]
+ramure doctor
 ramure docs [PAGE]
 ramure new script NAME [EXTRA ...]
 ramure run [--session NAME] TARGET [ARGS ...]
@@ -90,6 +91,12 @@ function cli(args, io)
         for (uuid,source) in sort!(collect(session_sources(context.session)); by=first)
             println(io, uuid, " ", source)
         end
+    elseif args == ["doctor"]
+        diagnosis = doctor()
+        println(io,"Julia environment: ",diagnosis.state)
+        println(io,"Manifest: ",something(diagnosis.manifest,"(none)"))
+        foreach(problem -> println(io,"  ",problem),diagnosis.problems)
+        return diagnosis.state == :consistent ? 0 : 1
     elseif args == ["status"]
         print_repo_status(io)
     elseif args == ["status", "julia"] || args == ["check"] || args == ["check", "--ci"]

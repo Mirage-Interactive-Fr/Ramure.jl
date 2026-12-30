@@ -59,8 +59,14 @@ Run these commands from a project root.
 ```sh
 ramure status
 ramure status julia
+ramure doctor
 ramure check --ci
 ```
+
+`ramure doctor` checks the selected manifest and path dependency graph offline.
+It distinguishes missing locks, source identity problems and dependency changes.
+Code-only edits require no repair. Exit code zero means metadata is consistent,
+not that the packages are installed or their tests have passed.
 
 `ramure status` reports the current commit, branch and working tree state.
 The Julia diagnostic and CI check validate declared project settings,

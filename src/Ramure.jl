@@ -8,7 +8,7 @@ import Pkg
 using SHA: sha256
 using FileWatching.Pidfile: mkpidlock
 export init_repo!
-export check_julia, julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
+export doctor, check_julia, julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
 export push_review, push_group!
 export adoption_review, adopt_integration!
 export documentation_pages

@@ -1030,3 +1030,40 @@ include("documentation.jl")
 end
 
 include("initialization.jl")
+
+@testset "Doctor separates local source edits from graph changes" begin
+    mktempdir() do root
+        child = mkdir(joinpath(root,"Local"))
+        id = "36662cad-fc67-4276-9184-5874af99e11e"
+        other = "e8cb6aec-a336-4130-b1c1-0ccb6e5dfabd"
+        write(joinpath(root,"Project.toml"),"[deps]\nLocal = \"$id\"\n")
+        file = joinpath(child,"Project.toml")
+        initial = "name = \"Local\"\nuuid = \"$id\"\nversion = \"1.0.0\"\n"
+        write(file,initial)
+        @test doctor(root).state == :unlocked
+        lock = joinpath(root,"Manifest.toml")
+        original = """
+        manifest_format = "2.0"
+        [[deps.Local]]
+        path = "Local"
+        uuid = "$id"
+        version = "1.0.0"
+        [[deps.Ramure]]
+        uuid = "$other"
+        version = "0.2.8"
+        """
+        write(lock,original)
+        write(joinpath(child,"code.jl"),"error(\"must not execute\")")
+        @test doctor(root).state == :consistent
+        write(file,initial*"[deps]\nRamure = \"$other\"\n")
+        @test doctor(root).state == :repair
+        cd(root) do
+            @test Ramure.cli(["doctor"],IOBuffer()) == 1
+        end
+        write(file,replace(initial,id=>other))
+        @test doctor(root).state == :review
+        rm(file)
+        @test doctor(root).state == :review
+        @test read(lock,String) == original
+    end
+end

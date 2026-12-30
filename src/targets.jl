@@ -299,13 +299,21 @@ function check_julia(root=pwd())
     data = TOML.parsefile(project)
     require_workspace_lock(project, data, report.manifest)
     isnothing(report.manifest) && return report
+    problems, _ = lock_problems(root,data,report)
+    isempty(problems) || invalid(join(problems, "\n"))
+    return report
+end
+
+function lock_problems(root,data,report)
     sources = table(data, "sources")
+    review = false
     problems = String[]
     entries = Dict(row.uuid => row for row in report.entries)
     length(entries) == length(report.entries) || invalid("Duplicate UUID in manifest")
     check_locked_dependencies!(problems, data, entries, "Project.toml")
     for row in report.entries
         if row.source == :path && row.state != :matched
+            review |= row.state in (:missing,:identity_mismatch)
             push!(problems, "$(row.name) $(row.state) (locked=$(row.locked), checkout=$(row.actual))")
         elseif row.source == :path && realpath(row.path) != realpath(root)
             member = TOML.parsefile(joinpath(row.path, "Project.toml"))
@@ -318,14 +326,15 @@ function check_julia(root=pwd())
             expected = joinpath(root, source["path"])
             if row.source != :path || !isdir(expected) || !isdir(row.path) ||
                     realpath(expected) != realpath(row.path)
+                review = true
                 push!(problems, "$(row.name) declared path differs from manifest")
             end
         elseif haskey(source, "url") && row.source == :path
+            review = true
             push!(problems, "$(row.name) remote source overrides local path on resolution")
         end
     end
-    isempty(problems) || invalid(join(problems, "\n"))
-    return report
+    return problems, review
 end
 
 """
@@ -396,4 +405,36 @@ function create_target!(name::AbstractString; root=pwd(), extras=String[], expec
         end
         return path
     end
+end
+
+"""
+    doctor(root=pwd())
+
+Inspect dependency metadata without loading code or contacting registries.
+A consistent graph says nothing about installation or test results. A missing
+or redirected source needs review before attempting any resolution.
+"""
+function doctor(root=pwd())
+    root = realpath(root)
+    project = joinpath(root,"Project.toml")
+    data = TOML.parsefile(project)
+    report = julia_status(root)
+    manifest = report.manifest
+    entries = report.entries
+    isnothing(manifest) && return (;state=:unlocked,manifest,entries,
+        problems=["No manifest. Restore the team lock or explicitly choose a new resolution."])
+    problems, review = lock_problems(root,data,report)
+    graph = table(TOML.parsefile(manifest),"deps")
+    for row in entries
+        row.source == :path && row.state == :matched || continue
+        member = TOML.parsefile(joinpath(row.path,"Project.toml"))
+        weak = table(member,"weakdeps")
+        expected = Dict(k=>v for (k,v) in table(member,"deps") if get(weak,k,nothing) != v)
+        locked = only(r for r in graph[row.name] if r["uuid"] == row.uuid)
+        edges = get(locked,"deps",String[])
+        matches = edges isa AbstractDict ? edges == expected : Set(edges) == Set(keys(expected))
+        matches || push!(problems,"$(row.name): local dependency graph differs from manifest")
+    end
+    state = review ? :review : isempty(problems) ? :consistent : :repair
+    return (;state,manifest,entries,problems)
 end
