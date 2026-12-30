@@ -64,7 +64,7 @@ function push_plan(name, mode, root, group)
         for oid in (candidate,base,tip)
             occursin(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\z",oid) || invalid("Invalid commit")
         end
-        git(path,"show","-s","--format=%P",candidate) == "$base $tip" ||
+        git(path,"show","-s","--format=%P",candidate) == (mode === :publish && base == tip ? base : "$base $tip") ||
             invalid("Unexpected candidate parents")
         git(path,"rev-parse","$candidate^{tree}") == git(path,"rev-parse","$tip^{tree}") ||
             invalid("Unexpected candidate tree")
