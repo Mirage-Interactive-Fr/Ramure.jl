@@ -10,6 +10,8 @@ using FileWatching.Pidfile: mkpidlock
 export check_julia, julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
 export push_review, push_group!
 export adoption_review, adopt_integration!
+export documentation_pages
+export battery_plan, battery_pin, run_battery
 export feature_members, checkout!, integration_review, integrate!, resume!, operation_status
 export member_tags, release_matrix, release_check, release_pin, set_release!, publish!, pending_publication, resume_publication!
 export open_session!, session_sources, session_context, resolve_session!
@@ -32,6 +34,8 @@ include("sessions.jl")
 include("targets.jl")
 include("git.jl")
 include("workspace.jl")
+include("battery.jl")
+include("documentation.jl")
 include("operations.jl")
 include("release.jl")
 include("matrix.jl")
