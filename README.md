@@ -52,6 +52,15 @@ Use `--local` to leave the working tree untouched or `--shared` to require
 shared settings without fallback. Initialization needs no remote or commit.
 It never stages files, changes branches or installs dependencies.
 
+## Synchronize a tracked Git branch
+
+Run `ramure fetch` to refresh remote references, then `ramure plan sync`
+to compare the current branch with its cached upstream. Inspect the changes
+before running `ramure sync --expect PIN` with the printed review pin.
+Only clean fast-forwards are supported. Diverged branches need manual review.
+This operation synchronizes Git only. Run `ramure doctor` to inspect the new
+Julia metadata before instantiating the team manifest.
+
 ## Inspect a project
 
 Run these commands from a project root.

@@ -1067,3 +1067,44 @@ include("initialization.jl")
         @test read(lock,String) == original
     end
 end
+
+@testset "Reviewed team synchronization" begin
+    mktempdir() do parent
+        source = repo(parent,"Team")
+        root = joinpath(parent,"member")
+        git(args...) = Ramure.git(root,args...)
+        team(args...) = Ramure.git(source,args...)
+        @test sync_status(source).state == :untracked
+        run(`git clone -q $source $root`)
+        git("config","user.name","Test")
+        git("config","user.email","member@example.invalid")
+        git("config","commit.gpgsign","false")
+        @test sync_status(root).state == :current
+        write(joinpath(source,"code.jl"),"# updated")
+        team("add",".")
+        team("commit","-qm","source")
+        plan = fetch_updates!(root)
+        @test plan.state == :behind && plan.behind == 1 && !plan.environment
+        @test !isfile(joinpath(root,"code.jl"))
+        write(joinpath(source,"Manifest-v1.13.toml"),"# test")
+        team("add",".")
+        team("commit","-qm","environment")
+        next = fetch_updates!(root)
+        @test next.environment && next.behind == 2
+        @test_throws ArgumentError sync_branch!(root;expected=plan.pin)
+        write(joinpath(root,"untracked"),"keep")
+        @test_throws ArgumentError sync_branch!(root;expected=next.pin)
+        @test read(joinpath(root,"untracked"),String) == "keep"
+        rm(joinpath(root,"untracked"))
+        @test sync_branch!(root;expected=next.pin).state == :current
+        @test git("rev-parse","HEAD") == team("rev-parse","HEAD")
+        git("commit","--allow-empty","-qm","local")
+        @test sync_status(root).state == :ahead
+        team("commit","--allow-empty","-qm","team")
+        divergent = fetch_updates!(root)
+        @test divergent.state == :diverged
+        @test_throws ArgumentError sync_branch!(root;expected=divergent.pin)
+        git("switch","-q","--detach")
+        @test sync_status(root).state == :detached
+    end
+end

@@ -9,6 +9,9 @@ const USAGE = """
 ramure init [--local | --shared] [--dry-run]
 ramure status [julia]
 ramure doctor
+ramure fetch
+ramure plan sync
+ramure sync --expect PIN
 ramure docs [PAGE]
 ramure new script NAME [EXTRA ...]
 ramure run [--session NAME] TARGET [ARGS ...]
@@ -91,6 +94,11 @@ function cli(args, io)
         for (uuid,source) in sort!(collect(session_sources(context.session)); by=first)
             println(io, uuid, " ", source)
         end
+    elseif args == ["fetch"] || args == ["plan","sync"] || (length(args) == 3 && args[1:2] == ["sync","--expect"])
+        plan = first(args) == "fetch" ? fetch_updates!() : first(args) == "sync" ? sync_branch!(;expected=args[3]) : sync_status()
+        println(io,plan.state," ",plan.branch," ",plan.upstream," ahead=",plan.ahead," behind=",plan.behind)
+        plan.environment && println(io,"Julia environment files differ")
+        plan.state == :behind && println(io,"Review ",plan.pin)
     elseif args == ["doctor"]
         diagnosis = doctor()
         println(io,"Julia environment: ",diagnosis.state)
