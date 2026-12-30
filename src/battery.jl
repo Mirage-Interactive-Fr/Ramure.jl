@@ -7,6 +7,11 @@ function battery_plan(name; root=pwd(), instances=["default"], committed=false)
     names = toposort(get(feature,"members",nothing), table(feature,"depends_on"))
     members = feature_members(name, root)
     allunique(first.(members)) || invalid("Multiple members share a repository")
+    data = TOML.parsefile(joinpath(root,"Project.toml"))
+    paths = get(table(data,"workspace"),"projects",String[])
+    workspace = Set(realpath(joinpath(root,path)) for path in paths)
+    selected = intersect(workspace,first.(members))
+    isempty(selected) || selected == workspace || invalid("Include the full Julia workspace in this test group")
     rows = NamedTuple[]
     for (key,(dir,origin)) in zip(names,members)
         repo = inspect_repo(dir)
@@ -16,24 +21,68 @@ function battery_plan(name; root=pwd(), instances=["default"], committed=false)
         state = repo.dirty && !committed ? :dirty : "test/runtests.jl" ∉ files ? :no_suite :
             "Project.toml" ∉ files ? :missing_project : :ready
         for instance in instances
-            push!(rows,(;member=key,dir,head=repo.head,instance,state,dirty=repo.dirty))
+            push!(rows,(;member=key,dir,head=repo.head,instance,state,dirty=repo.dirty,workspace=dir in workspace))
         end
     end
     return rows
 end
 
-function battery_cell(row, threads)
+function battery_snapshot(row,dir)
+    # A local clone retains export-ignore files and has a private writable index.
+    run(`git clone -q --shared --no-checkout -- $(row.dir) $dir`)
+    git(dir,"switch","--quiet","--detach",row.head)
+    git(dir,"rev-parse","HEAD") == row.head || invalid("Unexpected test revision")
+    return dir
+end
+
+const WORKSPACE_TEST = raw"""
+using Pkg, TOML
+name,bounds = ARGS
+Pkg.resolve()
+project = TOML.parsefile(Base.active_project())
+resolved = Pkg.dependencies()
+for path in project["workspace"]["projects"]
+    file = TOML.parsefile(joinpath(path,"Project.toml"))
+    dep = resolved[Base.UUID(file["uuid"])]
+    dep.is_tracking_path && realpath(dep.source) == realpath(path) ||
+        error("Unexpected dependency source for ",file["name"])
+end
+Pkg.test(name; allow_reresolve=false, julia_args=["--check-bounds="*bounds])
+"""
+
+function battery_command(row,rows,tmp,bounds)
+    if !row.workspace
+        src = battery_snapshot(row,joinpath(tmp,"source"))
+        code = "using Pkg; Pkg.test(;julia_args=[\"--check-bounds=$bounds\"])"
+        return Cmd(`$(child_julia()) --startup-file=no --history-file=no --project=$src -e $code`;dir=src)
+    end
+    deps = Dict{String,String}()
+    paths = String[]
+    target = ""
+    for member in rows
+        member.workspace && member.instance == row.instance || continue
+        member.state in (:ready,:no_suite) || invalid("Blocked workspace member: $(member.member)")
+        path = string(length(paths)+1)
+        dir = battery_snapshot(member,joinpath(tmp,path))
+        data = TOML.parsefile(joinpath(dir,"Project.toml"))
+        name,id = field(data,"name",""),field(data,"uuid","")
+        (haskey(deps,name) || id in values(deps)) && invalid("Duplicate workspace identity")
+        deps[name] = id
+        push!(paths,path)
+        member.dir == row.dir && (target = name)
+    end
+    open(joinpath(tmp,"Project.toml"),"w") do io
+        TOML.print(io,Dict("workspace"=>Dict("projects"=>paths),"deps"=>deps))
+    end
+    return Cmd(`$(child_julia()) --startup-file=no --history-file=no --project=$tmp -e $WORKSPACE_TEST -- $target $bounds`;dir=tmp)
+end
+
+function battery_cell(row, threads, rows)
     mktempdir() do tmp
-        src = mkdir(joinpath(tmp,"source"))
-        archive = joinpath(tmp,"source.tar")
-        run(`git --no-replace-objects -C $(row.dir) archive --format=tar --output=$archive $(row.head)`)
-        run(`tar -xf $archive -C $src`)
-        rm(archive)
         separator = Sys.iswindows() ? ";" : ":"
         depot = join([mkdir(joinpath(tmp,"depot")); DEPOT_PATH],separator)
         bounds = row.instance == "bounds" ? "yes" : "auto"
-        code = "using Pkg; Pkg.test(;julia_args=[\"--check-bounds=$bounds\"])"
-        cmd = Cmd(`$(child_julia()) --startup-file=no --history-file=no --project=$src -e $code`; dir=src)
+        cmd = battery_command(row,rows,tmp,bounds)
         cmd = addenv(cmd, "JULIA_DEPOT_PATH"=>depot, "JULIA_LOAD_PATH"=>"@"*separator*"@stdlib",
             "JULIA_NUM_THREADS"=>string(threads), "OPENBLAS_NUM_THREADS"=>"1",
             "JULIA_NUM_PRECOMPILE_TASKS"=>"1", "JULIA_PKG_PRECOMPILE_AUTO"=>"0",
@@ -66,7 +115,7 @@ function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1,
         @async for i in pending
             row = rows[i]
             outcome = try
-                row.state == :ready ? battery_cell(row,threads) : (state=row.state,detail="")
+                row.state == :ready ? battery_cell(row,threads,rows) : (state=row.state,detail="")
             catch e
                 e isa InterruptException && rethrow()
                 (state=:failed,detail=cli_diagnostic(e))
@@ -105,7 +154,7 @@ end
 function battery_pin(rows)
     io = IOBuffer()
     for row in rows
-        for field in (row.member,row.dir,row.head,row.instance,row.state,row.dirty)
+        for field in (row.member,row.dir,row.head,row.instance,row.state,row.dirty,row.workspace)
             value = string(field)
             print(io,ncodeunits(value),':',value)
         end

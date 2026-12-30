@@ -56,3 +56,45 @@ using Test, Ramure, TOML
         @test_throws ArgumentError run_battery("unit";root,instances,expected=plan)
     end
 end
+
+@testset "Workspace test resolves an unregistered sibling at its reviewed revision" begin
+    mktempdir() do root
+        repos = Dict{String,Any}()
+        for name in ("Sibling","Consumer")
+            dir = mkdir(joinpath(root,name))
+            run(`git init -q $dir`)
+            run(`git -C $dir remote add origin $dir`)
+            repos[name] = Dict("origin"=>dir,"path"=>name)
+            uuid = name=="Sibling" ? "00000000-0000-4000-8000-000000000001" : "00000000-0000-4000-8000-000000000002"
+            write(joinpath(dir,"Project.toml"),"""
+            name = "$name"
+            uuid = "$uuid"
+            version = "0.1.0"
+            """)
+            src = mkdir(joinpath(dir,"src"))
+            if name == "Consumer"
+                open(joinpath(dir,"Project.toml"),"a") do io
+                    println(io,"[deps]\nSibling = \"00000000-0000-4000-8000-000000000001\"")
+                end
+                write(joinpath(src,"Consumer.jl"),"module Consumer; import Sibling; result() = Sibling.answer(); end")
+                write(joinpath(mkdir(joinpath(dir,"test")),"runtests.jl"),"using Consumer; @assert Consumer.result()==42")
+                write(joinpath(dir,".gitattributes"),"test/runtests.jl export-ignore\n")
+            else
+                write(joinpath(src,"Sibling.jl"),"module Sibling; answer() = 42; end")
+            end
+            run(`git -C $dir add .`)
+            run(`git -C $dir -c user.name=Tester -c user.email=test@example.invalid commit -qm initial`)
+        end
+        names = ["Sibling","Consumer"]
+        open(joinpath(root,"Project.toml"),"w") do io
+            TOML.print(io,Dict("workspace"=>Dict("projects"=>names),
+                "ramure"=>Dict("repositories"=>repos,"features"=>Dict("unit"=>Dict("members"=>names)))))
+        end
+        write(joinpath(root,"Sibling","src","Sibling.jl"),"error(\"uncommitted\")")
+        rows = run_battery("unit";root,committed=true)
+        rows[2].state == :passed || println(rows[2].detail)
+        @test getproperty.(rows,:state)==[:no_suite,:passed]
+        @test all(r->r.workspace,rows)
+        @test !isfile(joinpath(root,"Manifest.toml"))
+    end
+end
