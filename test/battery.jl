@@ -40,7 +40,9 @@ using Test, Ramure, TOML
             @test occursin("Docs bounds",String(take!(output)))
         end
         finished = NamedTuple[]
-        rows = run_battery("unit";root,instances,jobs=2,expected=plan,progress=r->push!(finished,r))
+        active = NamedTuple[]
+        rows = run_battery("unit";root,instances,jobs=2,expected=plan,started=r->push!(active,r),progress=r->push!(finished,r))
+        @test active == plan[1:2]
         @test length(finished) == length(rows)
         @test battery_pin(plan) != battery_pin(reverse(plan))
         @test battery_pin(plan) == battery_pin(battery_plan("unit";root,instances))

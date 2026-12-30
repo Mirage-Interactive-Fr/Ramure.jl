@@ -164,9 +164,11 @@ end
 Run trusted packages only. Each cell has its own source snapshot and writable depot.
 Use cells=["Member:bounds"] to run a subset with the full workspace graph.
 Results include elapsed_ms for the child process (nothing if not launched) and timed_out.
+The started callback receives each ready row before snapshot preparation.
+The progress callback receives each final result, including rows without suites.
 This is not a security sandbox. Supply the reviewed plan as expected to detect changes.
 """
-function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, interactive_threads=0, timeout=0, committed=false, expected=nothing, progress=identity, cells=nothing)
+function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, interactive_threads=0, timeout=0, committed=false, expected=nothing, started=identity, progress=identity, cells=nothing)
     jobs isa Int && threads isa Int && interactive_threads isa Int &&
         1 <= jobs <= 32 && 1 <= threads <= 64 && 0 <= interactive_threads <= 64-threads ||
         invalid("Expected 1–32 jobs and 1–64 total Julia threads per job")
@@ -182,6 +184,7 @@ function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1,
     @sync for _ in 1:min(jobs,length(selected))
         @async for i in pending
             row = selected[i]
+            row.state == :ready && started(row)
             outcome = try
                 row.state == :ready ? battery_cell(row,pools,rows,timer) : (state=row.state,detail="")
             catch e
@@ -250,7 +253,8 @@ function battery_cli(args,io)
         foreach(report,selected)
         return 0
     end
-    rows = run_battery(name;instances,jobs=something(jobs,1),committed,expected,cells,
+    started = row -> report(merge(row,(;state=:running)))
+    rows = run_battery(name;instances,jobs=something(jobs,1),committed,expected,cells,started,
         threads=first(threads),interactive_threads=get(threads,2,0),timeout=something(timeout,0),progress=report)
     return (any(r -> r.state == :passed,rows) &&
         all(r -> r.state in (:passed,:no_suite),rows)) ? 0 : 1
