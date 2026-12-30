@@ -553,6 +553,13 @@ ramure plan test qualification default bounds
 ramure test qualification default bounds --jobs 2
 ```
 
+By default each job uses one Julia compute thread. Use `--threads 1,1`
+for suites that require a separate interactive pool, such as audio tests.
+The first number selects compute threads and the second selects interactive
+threads per job. Their sum cannot exceed 64. Two jobs with `--threads 1,1`
+can run four Julia threads concurrently. In Editor the corresponding
+Prismatique profile fields are `workers`, `threads` and `interactive_threads`.
+
 To repeat selected cells, keep the same group, instances and local edit policy.
 Use `ramure plan test qualification default bounds --only Sample:bounds` with a real
 member name, then `ramure test qualification default bounds --only Sample:bounds --expect PIN`.

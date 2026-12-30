@@ -110,6 +110,9 @@ end
             @test occursin("Selected 1 of 2 cells",text) && occursin(battery_pin(plan),text)
             @test !occursin("Sibling default",text)
             @test_throws ArgumentError Ramure.cli([args;"--expect";"stale"],output)
+            @test_throws ArgumentError Ramure.cli([args;"--threads";"64,1"],output)
+            @test_throws ArgumentError Ramure.cli([args;"--threads";"1,-1"],output)
+            @test Ramure.cli([args;"--threads";"1,1"],output) == 0
         end
         @test !isfile(joinpath(root,"Manifest.toml"))
     end

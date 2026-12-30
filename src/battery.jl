@@ -130,15 +130,17 @@ function battery_selection(rows,cells)
 end
 
 """
-    run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, committed=false, expected=nothing, cells=nothing)
+    run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, interactive_threads=0, committed=false, expected=nothing, cells=nothing)
 
 Run trusted packages only. Each cell has its own source snapshot and writable depot.
 Use cells=["Member:bounds"] to run a subset with the full workspace graph.
 This is not a security sandbox. Supply the reviewed plan as expected to detect changes.
 """
-function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, committed=false, expected=nothing, progress=identity, cells=nothing)
-    jobs isa Int && threads isa Int && 1 <= jobs <= 32 && 1 <= threads <= 64 ||
-        invalid("Expected 1–32 jobs and 1–64 Julia threads")
+function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1, interactive_threads=0, committed=false, expected=nothing, progress=identity, cells=nothing)
+    jobs isa Int && threads isa Int && interactive_threads isa Int &&
+        1 <= jobs <= 32 && 1 <= threads <= 64 && 0 <= interactive_threads <= 64-threads ||
+        invalid("Expected 1–32 jobs and 1–64 total Julia threads per job")
+    pools = interactive_threads == 0 ? string(threads) : string(threads,",",interactive_threads)
     rows = battery_plan(name; root, instances, committed)
     isnothing(expected) || expected == rows || invalid("Test plan changed. Refresh before running.")
     selected = battery_selection(rows,cells)
@@ -150,7 +152,7 @@ function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1,
         @async for i in pending
             row = selected[i]
             outcome = try
-                row.state == :ready ? battery_cell(row,threads,rows) : (state=row.state,detail="")
+                row.state == :ready ? battery_cell(row,pools,rows) : (state=row.state,detail="")
             catch e
                 e isa InterruptException && rethrow()
                 (state=:failed,detail=cli_diagnostic(e))
@@ -169,7 +171,7 @@ function battery_cli(args,io)
     name = args[index]
     instances, requested = String[], String[]
     committed = false
-    jobs = pin = nothing
+    jobs = pin = pools = nothing
     i = index+1
     while i <= length(args)
         arg = args[i]
@@ -181,6 +183,10 @@ function battery_cli(args,io)
         elseif !plan && arg == "--jobs" && jobs === nothing && i < length(args)
             i += 1
             jobs = parse(Int,args[i])
+        elseif !plan && arg == "--threads" && pools === nothing && i < length(args)
+            i += 1
+            occursin(r"^[0-9]{1,2}(,[0-9]{1,2})?$",args[i]) || invalid(USAGE)
+            pools = parse.(Int,split(args[i],','))
         elseif !plan && arg == "--expect" && pin === nothing && i < length(args)
             i += 1
             pin = args[i]
@@ -199,7 +205,9 @@ function battery_cli(args,io)
     pin === nothing || pin == digest || invalid("Test plan changed. Refresh before running.")
     cells === nothing || println(io,"Selected ",length(selected)," of ",length(expected)," cells")
     println(io,"Workspace pin ",digest)
-    rows = plan ? selected : run_battery(name;instances,jobs=something(jobs,1),committed,expected,cells)
+    threads = something(pools,[1])
+    rows = plan ? selected : run_battery(name;instances,jobs=something(jobs,1),committed,expected,cells,
+        threads=first(threads),interactive_threads=get(threads,2,0))
     for row in rows
         println(io,row.member," ",row.instance," ",row.head," ",row.state,committed && row.dirty ? " (local edits excluded)" : "")
         row.state == :failed && println(io,row.detail)
