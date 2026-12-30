@@ -585,6 +585,12 @@ confirm completion. Julia callers can pass `started` and `progress` callbacks
 to `run_battery` to distinguish starts from final results.
 
 To repeat selected cells, keep the same group, instances and local edit policy.
+For packages requiring preparation, set `build_before_test = ["Sample"]` or
+`copy_stacks = ["Sample"]` in the feature table. Both default to empty lists.
+Review the plan and pass its pin with `--expect` before building. Pkg.build
+runs in the test copy and may download dependencies or run arbitrary code.
+The stack option sets JULIA_COPY_STACKS to 1 on Unix and 0 on Windows.
+
 Use `ramure plan test qualification default bounds --only Sample:bounds` with a real
 member name, then `ramure test qualification default bounds --only Sample:bounds --expect PIN`.
 Repeat `--only` for additional cells. The pin covers the full workspace plan, including

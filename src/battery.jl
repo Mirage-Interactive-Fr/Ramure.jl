@@ -21,7 +21,9 @@ function battery_plan(name; root=pwd(), instances=["default"], committed=false)
         state = repo.dirty && !committed ? :dirty : "test/runtests.jl" ∉ files ? :no_suite :
             "Project.toml" ∉ files ? :missing_project : :ready
         for instance in instances
-            push!(rows,(;member=key,dir,head=repo.head,instance,state,dirty=repo.dirty,workspace=dir in workspace))
+            push!(rows,(;member=key,dir,head=repo.head,instance,state,dirty=repo.dirty,workspace=dir in workspace,
+                build_before_test=key in get(feature,"build_before_test",String[]),
+                copy_stacks=key in get(feature,"copy_stacks",String[])))
         end
     end
     return rows
@@ -37,7 +39,7 @@ end
 
 const WORKSPACE_TEST = raw"""
 using Pkg, TOML
-name,bounds = ARGS
+name,bounds,build = ARGS
 Pkg.resolve()
 project = TOML.parsefile(Base.active_project())
 resolved = Pkg.dependencies()
@@ -47,13 +49,15 @@ for path in project["workspace"]["projects"]
     dep.is_tracking_path && realpath(dep.source) == realpath(path) ||
         error("Unexpected dependency source for ",file["name"])
 end
+build == "true" && Pkg.build(name)
 Pkg.test(name; allow_reresolve=false, julia_args=["--check-bounds="*bounds])
 """
 
 function battery_command(row,rows,tmp,bounds)
     if !row.workspace
         src = battery_snapshot(row,joinpath(tmp,"source"))
-        code = "using Pkg; Pkg.test(;julia_args=[\"--check-bounds=$bounds\"])"
+        prepare = row.build_before_test ? "Pkg.instantiate(); Pkg.build(); " : ""
+        code = "using Pkg; $(prepare)Pkg.test(;julia_args=[\"--check-bounds=$bounds\"])"
         return Cmd(`$(child_julia()) --startup-file=no --history-file=no --project=$src -e $code`;dir=src)
     end
     deps = Dict{String,String}()
@@ -74,7 +78,7 @@ function battery_command(row,rows,tmp,bounds)
     open(joinpath(tmp,"Project.toml"),"w") do io
         TOML.print(io,Dict("workspace"=>Dict("projects"=>paths),"deps"=>deps))
     end
-    return Cmd(`$(child_julia()) --startup-file=no --history-file=no --project=$tmp -e $WORKSPACE_TEST -- $target $bounds`;dir=tmp)
+    return Cmd(`$(child_julia()) --startup-file=no --history-file=no --project=$tmp -e $WORKSPACE_TEST -- $target $bounds $(row.build_before_test)`;dir=tmp)
 end
 
 # Keep the first failure visible even when Pkg appends a long stack trace.
@@ -142,6 +146,7 @@ function battery_cell(row, threads, rows,timer=nothing)
             "JULIA_NUM_THREADS"=>string(threads), "OPENBLAS_NUM_THREADS"=>"1",
             "JULIA_NUM_PRECOMPILE_TASKS"=>"1", "JULIA_PKG_PRECOMPILE_AUTO"=>"0",
             "RAMURE_INSTANCE"=>row.instance, "TMPDIR"=>tmp, "TEMP"=>tmp, "TMP"=>tmp)
+        row.copy_stacks && (cmd = addenv(cmd, "JULIA_COPY_STACKS" => (Sys.iswindows() ? "0" : "1")))
         open(joinpath(tmp,"output"),"w+") do log
             return battery_run(cmd,log,timer)
         end
@@ -177,6 +182,7 @@ function run_battery(name; root=pwd(), instances=["default"], jobs=1, threads=1,
     rows = battery_plan(name; root, instances, committed)
     isnothing(expected) || expected == rows || invalid("Test plan changed. Refresh before running.")
     selected = battery_selection(rows,cells)
+    isnothing(expected) && any(r -> r.build_before_test,selected) && invalid("Review the build plan first")
     results = Vector{NamedTuple}(undef,length(selected))
     pending = Channel{Int}(length(selected))
     foreach(i -> put!(pending,i),eachindex(selected))
@@ -240,12 +246,14 @@ function battery_cli(args,io)
     selected = battery_selection(expected,cells)
     digest = battery_pin(expected)
     pin === nothing || pin == digest || invalid("Test plan changed. Refresh before running.")
+    !plan && isnothing(pin) && any(r -> r.build_before_test,selected) && invalid("Review plan test and pass --expect before Pkg.build")
     cells === nothing || println(io,"Selected ",length(selected)," of ",length(expected)," cells")
     println(io,"Workspace pin ",digest)
     threads = something(pools,[1])
     function report(row)
         duration = isnothing(get(row,:elapsed_ms,nothing)) ? "" : " · $(row.elapsed_ms) ms"
-        println(io,row.member," ",row.instance," ",row.head," ",row.state,committed && row.dirty ? " (local edits excluded)" : "",duration)
+        println(io,row.member," ",row.instance," ",row.head," ",row.state,committed && row.dirty ? " (local edits excluded)" : "",
+            row.build_before_test ? " Pkg.build" : "", row.copy_stacks ? " JULIA_COPY_STACKS" : "",duration)
         row.state == :failed && println(io,row.detail)
         flush(io)
     end
@@ -264,6 +272,8 @@ end
 function battery_pin(rows)
     io = IOBuffer()
     for row in rows
+        get(row,:build_before_test,false) && print(io,"B")
+        get(row,:copy_stacks,false) && print(io,"C")
         for field in (row.member,row.dir,row.head,row.instance,row.state,row.dirty,row.workspace)
             value = string(field)
             print(io,ncodeunits(value),':',value)
