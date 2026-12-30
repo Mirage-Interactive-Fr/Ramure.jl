@@ -473,7 +473,47 @@ end
     end
 end
 
-@testset "reviewed local commits are limited to isolated preparation" begin
+@testset "Local integration binds both bases and excludes push" begin
+    mktempdir() do parent
+        root = repo(parent,"Library")
+        origin = root * ".git"
+        run(`git clone -q --bare $root $origin`)
+        run(`git -C $root remote set-url origin $origin`)
+        group = [realpath(root) => origin]
+        upstream = inspect_repo(root).head
+        run(`git -C $root commit --allow-empty -qm local`)
+        base = inspect_repo(root).head
+        run(`git -C $root switch -qc feature/next`)
+        run(`git -C $root commit --allow-empty -qm next`)
+        tip = inspect_repo(root).head
+        @test_throws ArgumentError integration_review("next",group)
+        review = integration_review("next",group;local_ahead=true)
+        @test only(review.rows)["remote_base"] == upstream
+        @test only(review.rows)["base"] == base
+        cd(root) do
+            io = IOBuffer()
+            @test Ramure.cli(["plan","integrate","next","--local-ahead"],io) == 0
+            output = String(take!(io))
+            @test all(s -> occursin(s,output),(upstream,base,review.pin))
+        end
+        apply(pin) = integrate!("next",group;local_ahead=true,validate=Returns(true),expected=pin)
+        @test_throws ArgumentError apply(nothing)
+        @test_throws ArgumentError apply("wrong")
+        run(`git -C $origin fetch -q $root refs/heads/dev`)
+        run(`git -C $origin update-ref refs/heads/dev $base $upstream`)
+        @test_throws ArgumentError apply(review.pin)
+        @test Ramure.headref(root,"dev") == base
+        run(`git -C $origin update-ref refs/heads/dev $upstream $base`)
+        apply(review.pin)
+        @test Ramure.git(root,"show","-s","--format=%P","dev") == "$base $tip"
+        @test Ramure.headref(origin,"dev") == upstream
+        @test_throws ArgumentError resume!("next",group)
+        @test resume!("next",group;expected=review.pin)["complete"]
+        @test_throws "Local-only" Ramure.push_plan("next",:integrate,root,group)
+    end
+end
+
+@testset "reviewed local commits require explicit opt-in" begin
     mktempdir() do parent
         root = repo(parent, "Library")
         origin = root * ".git"

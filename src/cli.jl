@@ -31,10 +31,10 @@ ramure push integrate|publish NAME [--isolated] --expect PIN
 ramure plan publish FEATURE
 ramure release set FEATURE PACKAGE CHANGE
 ramure release check FEATURE
-ramure plan integrate NAME [--isolated]
+ramure plan integrate NAME [--isolated] [--local-ahead]
 ramure plan adopt NAME
 ramure adopt NAME --test --expect PIN
-ramure integrate NAME --test [--isolated] --expect PIN
+ramure integrate NAME --test [--isolated] [--local-ahead] --expect PIN
 ramure resume NAME [--isolated] --expect PIN
 ramure publish NAME --test [--product-tags|--all-tags] [--expect PIN]
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
@@ -194,12 +194,16 @@ function cli(args, io)
     elseif length(args) == 5 && args[1] == "adopt" && args[3:4] == ["--test","--expect"]
         adopt_integration!(args[2];expected=args[5],validate=test_candidates)
         println(io,"Recorded local integration for ",args[2])
-    elseif length(args) in (3,4) && args[1:2] == ["plan","integrate"] &&
-           (length(args) == 3 || args[4] == "--isolated")
+    elseif length(args) in (3,4,5) && args[1:2] == ["plan","integrate"]
         name = args[3]
-        group = length(args) == 4 ? session_context(name).session.members : feature_members(name)
-        review = integration_review(name,group)
+        flags = args[4:end]
+        local_ahead = !isempty(flags) && last(flags) == "--local-ahead"
+        local_ahead && pop!(flags)
+        isempty(flags) || flags == ["--isolated"] || invalid(USAGE)
+        group = isempty(flags) ? feature_members(name) : session_context(name).session.members
+        review = integration_review(name,group;local_ahead)
         for row in review.rows
+            local_ahead && println(io,"Local only · origin/",row["dev"]," ",row["remote_base"])
             println(io,row["root"]," ",row["dev"]," ",row["base"]," <- ",row["branch"]," ",row["tip"])
         end
         println(io,"Review ",review.pin)
@@ -207,12 +211,14 @@ function cli(args, io)
         name = args[2]
         flags = args[3:end-2]
         testing = args[1] == "integrate"
+        local_ahead = testing && !isempty(flags) && last(flags) == "--local-ahead"
+        local_ahead && pop!(flags)
         required = testing ? ["--test"] : String[]
         isolated = flags == [required; "--isolated"]
         isolated || flags == required || invalid(USAGE)
         group = isolated ? session_context(name).session.members : feature_members(name)
         if testing
-            integrate!(name,group;validate=test_candidates,expected=args[end])
+            integrate!(name,group;validate=test_candidates,expected=args[end],local_ahead)
         else
             resume!(name,group;expected=args[end])
         end
