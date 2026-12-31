@@ -49,6 +49,47 @@ function repo(root, name; app=false)
     return dir
 end
 
+@testset "Adopt an existing integration without recreating the merge" begin
+    mktempdir() do parent
+        root = repo(parent,"Existing")
+        remote = root * ".git"
+        run(`git clone -q --bare $root $remote`)
+        run(`git -C $root remote set-url origin $remote`)
+        base = Ramure.headref(root,"dev")
+        run(`git -C $root switch -qc feature/nav`)
+        write(joinpath(root,"play.jl"),"42")
+        run(`git -C $root commit -qam change`)
+        run(`git -C $root switch -q dev`)
+        cd(root) do
+            @test_throws ArgumentError adoption_review("nav")
+            run(`git merge --no-ff -qm integrated feature/nav`)
+            merged = Ramure.headref(root,"dev")
+            review = adoption_review("nav")
+            @test only(review.rows)["candidate"] == merged
+            io = IOBuffer()
+            @test Ramure.cli(["plan","adopt","nav"],io) == 0
+            @test endswith(String(take!(io)), "Review $(review.pin)\n")
+            @test_throws ArgumentError adopt_integration!("nav";expected="old",validate=Returns(true))
+            @test_throws ArgumentError adopt_integration!("nav";expected=review.pin,validate=Returns(false))
+            @test_throws ArgumentError adopt_integration!("nav";expected=review.pin,validate=rows->begin
+                write("late","preserve")
+                true
+            end)
+            @test read("late",String) == "preserve"
+            rm("late")
+            @test !isfile(Ramure.journal(root))
+            @test adopt_integration!("nav";expected=review.pin,validate=Returns(true))["complete"]
+            @test Ramure.headref(remote,"dev") == base
+            @test Ramure.headref(root,"dev") == merged
+            plan = push_review("nav",:integrate)
+            @test only(push_group!("nav",:integrate;expected=plan.pin).rows).state == :sent
+            @test Ramure.headref(remote,"dev") == merged
+            @test Ramure.headref(remote,"main") == base
+            @test_throws ArgumentError adoption_review("nav")
+        end
+    end
+end
+
 @testset "Candidate tests import the other unregistered candidate" begin
     mktempdir() do root
         rows = Dict{String,String}[]
@@ -139,6 +180,24 @@ end
     end
 end
 
+# Simulate another writer while the last member is changing. Only the
+# disposable repository runs the hook, and the marker is never tracked.
+function concurrent_edit(f, repo, hook, target)
+    mktempdir() do hooks
+        path = joinpath(hooks,hook)
+        write(path, "#!/bin/sh\nprintf concurrent > \"\$RAMURE_TEST_MARKER\"\n")
+        chmod(path,0o755)
+        run(`git -C $repo config core.hooksPath $hooks`)
+        try
+            withenv(f,"RAMURE_TEST_MARKER"=>target)
+        finally
+            run(`git -C $repo config --unset core.hooksPath`)
+        end
+    end
+    @test read(target,String) == "concurrent"
+    rm(target)
+end
+
 @testset "coordinated work and recovery" begin
     mktempdir() do root
         paths = [repo(root, name) for name in ("X", "Y", "Z")]
@@ -168,6 +227,17 @@ end
         @test_throws ArgumentError checkout!("nav", group)
         @test inspect_repo(x).branch == "dev"
         rm(joinpath(y, "untracked"))
+        concurrent_edit(y,"post-checkout",joinpath(x,"concurrent")) do
+            @test_throws "Dirty checkout" checkout!("nav",group)
+            @test !operation_status(x)["complete"]
+        end
+        marker = Ramure.participant_file(Ramure.common_dir(y))
+        @test Ramure.TOML.parsefile(marker)["journal"] == Ramure.journal(x)
+        @test_throws "Pending group operation" checkout!("other",reverse(group))
+        @test_throws "Pending group operation" checkout!("other",group[2:2])
+        @test inspect_repo(y).branch == "feature/nav"
+        @test resume!("nav",group)["complete"]
+        @test !ispath(marker)
         @test checkout!("nav", group)["complete"]
         @test inspect_repo(z).branch == "dev"
         @test checkout!("nav", group)["complete"]
@@ -197,7 +267,13 @@ end
         rm(joinpath(y, "dirty"))
         @test_throws ArgumentError resume!("nav",group)
         @test_throws ArgumentError resume!("nav",group;expected="old")
+        concurrent_edit(y,"reference-transaction",joinpath(x,"concurrent")) do
+            @test_throws "Dirty checkout" resume!("nav",group;expected=review.pin)
+            @test !operation_status(x)["complete"]
+        end
+        @test_throws "Pending group operation" Ramure.with_locks(Returns(true),group[2:2])
         @test resume!("nav", group;expected=review.pin)["complete"]
+        @test !ispath(marker)
         @test operation_status(x)["complete"]
         for (i,p) in enumerate([x,y])
             @test Ramure.headref(p,"dev") == rows[i]["candidate"]
@@ -246,6 +322,65 @@ end
     end
     manifest(ver) = Ramure.TOML.parse("[[deps.A]]\nuuid = \"abc\"\nversion = \"$ver\"")
     @test_throws ArgumentError Ramure.check_shared(manifest("1.0.0"), manifest("1.0.1"))
+end
+
+@testset "Session dependencies remain outside the feature" begin
+    mktempdir() do parent
+        root = repo(parent,"Client")
+        peer = repo(parent,"Peer")
+        id = "daf172bc-20de-4040-835c-e5cd62c4c6ff"
+        file = joinpath(peer,"Project.toml")
+        write(file,"uuid = \"$id\"\n"*read(file,String))
+        write(joinpath(mkdir(joinpath(peer,"src")),"Peer.jl"),"module Peer end")
+        run(`git -C $peer add .`)
+        run(`git -C $peer commit -qm package`)
+        run(`git -C $peer switch -q -c personal`)
+        write(joinpath(peer,"note"),"local edit")
+        before = inspect_repo(peer)
+        origin = root*".git"
+        run(`git clone -q --bare $root $origin`)
+        run(`git -C $root remote set-url origin $origin`)
+        config = joinpath(parent,"Project.toml")
+        text = """
+        [ramure.repositories.Client]
+        path = "Client"
+        origin = $(repr(origin))
+        [ramure.repositories.Peer]
+        path = "Peer"
+        origin = "https://example.invalid/Peer"
+        [ramure.features.demo]
+        members = ["Client"]
+        local_sources = ["Peer"]
+        """
+        for bad in ("[\"Client\"]","[\"Peer\",\"Peer\"]","[\"Absent\"]")
+            write(config,replace(text,"[\"Peer\"]"=>bad))
+            @test_throws ArgumentError feature_members("demo",parent)
+        end
+        write(config,replace(text,"example.invalid"=>"changed.invalid"))
+        @test_throws "Origin changed" Ramure.session_local_sources("demo",parent)
+        write(config,text)
+        group = feature_members("demo",parent)
+        @test group == [realpath(root)=>origin]
+        session = open_session!("demo",group;parent)
+        @test length(session.members) == 1
+        options = (;root,workspace=parent,parent)
+        review = Ramure.session_local_sources("demo",parent)
+        @test only(review).id == id
+        original = read(file,String)
+        write(file,original*"\n# changed")
+        @test_throws "Local sources changed" resolve_session!("demo";options...,expected_sources=review)
+        @test !isfile(joinpath(session.directory,"Project.toml"))
+        write(file,original)
+        manifest = resolve_session!("demo";options...,expected_sources=review)
+        @test Ramure.identities(Ramure.manifest_data(manifest))[id][3] == realpath(peer)
+        @test session_status(session).state === :matched
+        @test session_context("demo";options...).session.members == session.members
+        write(config,replace(text,"[\"Peer\"]"=>"[]"))
+        @test_throws "source list changed" session_context("demo";options...)
+        @test inspect_repo(peer) == before
+        @test read(joinpath(peer,"note"),String) == "local edit"
+        @test read(file,String) == original
+    end
 end
 
 @testset "isolated sessions keep the primary checkouts" begin
@@ -329,11 +464,28 @@ end
                 locked = Ramure.identities(Ramure.manifest_data(lockfile))
                 @test locked[peerid][3] == realpath(peer)
                 @test locked[uuid][3] == realpath(dest)
+                @test session_status(session).state === :matched
+                saved = read(lockfile,String)
+                redirected = replace(saved,realpath(dest)=>realpath(root))
+                @test redirected != saved
+                write(lockfile,redirected)
+                @test session_status(session).state === :mismatch
+                @test_throws "expected" Ramure.cli(["status","julia","--session","example"],IOBuffer())
+                @test_throws "expected" Ramure.checked_session_sources(session)
+                @test read(lockfile,String) == redirected
+                other = mkdir(joinpath(source,"PeerCopy"))
+                cp(joinpath(peer,"Project.toml"),joinpath(other,"Project.toml"))
+                write(lockfile,replace(saved,realpath(peer)=>realpath(other)))
+                @test any(occursin("Peer declared path differs",p) for p in session_status(session).problems)
+                write(lockfile,replace(saved,realpath(peer)=>joinpath(source,"missing")))
+                @test any(occursin("Peer missing",p) for p in session_status(session).problems)
+                write(lockfile,saved)
                 @test read(seed) == original_seed
                 @test read(joinpath(dest, "Project.toml")) == before
                 @test_throws "already exists" resolve_session!("example")
                 rm(lockfile)
                 rm(joinpath(session.directory, "Project.toml"))
+                @test session_status(session).state === :unresolved
                 io = IOBuffer()
                 @test Ramure.cli(["status","julia","--session","example"],io) == 0
                 @test occursin(uuid * " " * realpath(dest),String(take!(io)))
@@ -380,7 +532,47 @@ end
     end
 end
 
-@testset "reviewed local commits are limited to isolated preparation" begin
+@testset "Local integration binds both bases and excludes push" begin
+    mktempdir() do parent
+        root = repo(parent,"Library")
+        origin = root * ".git"
+        run(`git clone -q --bare $root $origin`)
+        run(`git -C $root remote set-url origin $origin`)
+        group = [realpath(root) => origin]
+        upstream = inspect_repo(root).head
+        run(`git -C $root commit --allow-empty -qm local`)
+        base = inspect_repo(root).head
+        run(`git -C $root switch -qc feature/next`)
+        run(`git -C $root commit --allow-empty -qm next`)
+        tip = inspect_repo(root).head
+        @test_throws ArgumentError integration_review("next",group)
+        review = integration_review("next",group;local_ahead=true)
+        @test only(review.rows)["remote_base"] == upstream
+        @test only(review.rows)["base"] == base
+        cd(root) do
+            io = IOBuffer()
+            @test Ramure.cli(["plan","integrate","next","--local-ahead"],io) == 0
+            output = String(take!(io))
+            @test all(s -> occursin(s,output),(upstream,base,review.pin))
+        end
+        apply(pin) = integrate!("next",group;local_ahead=true,validate=Returns(true),expected=pin)
+        @test_throws ArgumentError apply(nothing)
+        @test_throws ArgumentError apply("wrong")
+        run(`git -C $origin fetch -q $root refs/heads/dev`)
+        run(`git -C $origin update-ref refs/heads/dev $base $upstream`)
+        @test_throws ArgumentError apply(review.pin)
+        @test Ramure.headref(root,"dev") == base
+        run(`git -C $origin update-ref refs/heads/dev $upstream $base`)
+        apply(review.pin)
+        @test Ramure.git(root,"show","-s","--format=%P","dev") == "$base $tip"
+        @test Ramure.headref(origin,"dev") == upstream
+        @test_throws ArgumentError resume!("next",group)
+        @test resume!("next",group;expected=review.pin)["complete"]
+        @test_throws "Local-only" Ramure.push_plan("next",:integrate,root,group)
+    end
+end
+
+@testset "reviewed local commits require explicit opt-in" begin
     mktempdir() do parent
         root = repo(parent, "Library")
         origin = root * ".git"
@@ -515,6 +707,8 @@ end
         @test Ramure.headref(game,"main") == before
         review = pending_publication("nav";root)
         @test review.completed == ["Lib"]
+        other = last(feature_members("nav",root))
+        @test_throws "Pending group operation" Ramure.with_locks(Returns(true),[other])
         @test review.pin == reviewed && review.tag_mode == mode
         @test_throws ArgumentError resume_publication!("nav";root,expected="another review")
         set_release!(root,"nav","Game","minor")
@@ -530,7 +724,12 @@ end
         delete!(first(data["rows"]),"state")
         Ramure.write_journal(file,data)
         @test pending_publication("nav";root).completed == ["Lib"]
+        concurrent_edit(game,"reference-transaction",joinpath(libs,"concurrent")) do
+            @test_throws "Dirty checkout" resume_publication!("nav";root,expected=reviewed)
+            @test !Ramure.TOML.parsefile(file)["complete"]
+        end
         result = resume_publication!("nav";root,expected=reviewed)
+        @test !ispath(Ramure.participant_file(Ramure.common_dir(first(other))))
         @test Ramure.headref(libs,"main") == done
         @test isnothing(pending_publication("nav";root))
         @test result["complete"] && result["pin"] == reviewed
@@ -905,6 +1104,197 @@ end
         @test only(push_group!("local",:publish;root,expected=review.pin).rows).state === :sent
         for tag in ("runtime-v1.1.1","v0.6.0")
             @test Ramure.git(remote,"rev-parse","refs/tags/$tag")==Ramure.headref(root,"main")
+        end
+    end
+end
+include("battery.jl")
+include("documentation.jl")
+
+@testset "Initial package publication at its declared version" begin
+    for (version,integrated,mode) in (("0.0.1",false,:local),("0.1.0",true,:local),("0.1.0",true,:registry))
+        mktempdir() do parent
+            root = repo(parent,"Example")
+            git(args...) = Ramure.git(root,args...)
+            file = joinpath(root,"Project.toml")
+            write(file,replace(read(file,String),"0.5.2"=>version))
+            git("commit","-qam","declare version")
+            git("branch","-f","main","HEAD")
+            integrated && git("commit","--allow-empty","-qm","integrated work")
+            git("switch","-qc","feature/local")
+            remote = joinpath(parent,"origin.git")
+            git("clone","-q","--bare",root,remote)
+            git("remote","set-url","origin",remote)
+            git("fetch","-q","origin")
+            @test only(plan_release([root=>version])).proposed == VersionNumber(version)
+            integrated || @test only(release_matrix("local";root)).action == "none"
+            set_release!(root,"local","Example",version)
+            plan = release_matrix("local";root)
+            @test release_check(plan)
+            pin = release_pin("local",plan;root,tag_mode=mode)
+            publish() = publish!("local";root,tag_mode=mode,expected=pin,validate=Returns(true))
+            Ramure.git(remote,"tag","v$version","main")
+            @test_throws ArgumentError publish()
+            Ramure.git(remote,"tag","-d","v$version")
+            publish()
+            @test git("rev-parse","main") == git("rev-parse","dev")
+            @test git("tag","--list") == (mode == :local ? "v$version" : "")
+            @test_throws ArgumentError plan_release([root=>version])
+            @test_throws ArgumentError release_check(release_matrix("local";root))
+            @test push_review("local",:publish;root) !== nothing
+        end
+    end
+end
+
+include("initialization.jl")
+
+@testset "Doctor separates local source edits from graph changes" begin
+    mktempdir() do root
+        child = mkdir(joinpath(root,"Local"))
+        id = "36662cad-fc67-4276-9184-5874af99e11e"
+        other = "e8cb6aec-a336-4130-b1c1-0ccb6e5dfabd"
+        write(joinpath(root,"Project.toml"),"[deps]\nLocal = \"$id\"\n")
+        file = joinpath(child,"Project.toml")
+        initial = "name = \"Local\"\nuuid = \"$id\"\nversion = \"1.0.0\"\n"
+        write(file,initial)
+        @test doctor(root).state == :unlocked
+        lock = joinpath(root,"Manifest.toml")
+        original = """
+        manifest_format = "2.0"
+        [[deps.Local]]
+        path = "Local"
+        uuid = "$id"
+        version = "1.0.0"
+        [[deps.Ramure]]
+        uuid = "$other"
+        version = "0.2.8"
+        """
+        write(lock,original)
+        write(joinpath(child,"code.jl"),"error(\"must not execute\")")
+        @test doctor(root).state == :consistent
+        write(file,initial*"[deps]\nRamure = \"$other\"\n")
+        @test doctor(root).state == :repair
+        cd(root) do
+            @test Ramure.cli(["doctor"],IOBuffer()) == 1
+        end
+        write(file,replace(initial,id=>other))
+        @test doctor(root).state == :review
+        rm(file)
+        @test doctor(root).state == :review
+        @test read(lock,String) == original
+    end
+end
+
+@testset "Reviewed team synchronization" begin
+    mktempdir() do parent
+        source = repo(parent,"Team")
+        root = joinpath(parent,"member")
+        git(args...) = Ramure.git(root,args...)
+        team(args...) = Ramure.git(source,args...)
+        @test sync_status(source).state == :untracked
+        run(`git clone -q $source $root`)
+        git("config","user.name","Test")
+        git("config","user.email","member@example.invalid")
+        git("config","commit.gpgsign","false")
+        @test sync_status(root).state == :current
+        write(joinpath(source,"code.jl"),"# updated")
+        team("add",".")
+        team("commit","-qm","source")
+        plan = fetch_updates!(root)
+        @test plan.state == :behind && plan.behind == 1 && !plan.environment
+        @test !isfile(joinpath(root,"code.jl"))
+        write(joinpath(source,"Manifest-v1.13.toml"),"# test")
+        write(joinpath(mkdir(joinpath(source,"package A")),"JuliaProject.toml"),"[deps]")
+        team("add",".")
+        team("commit","-qm","environment")
+        next = fetch_updates!(root)
+        @test next.environment && next.behind == 2
+        @test next.environment_files == ["Manifest-v1.13.toml","package A/JuliaProject.toml"]
+        cd(root) do
+            output = IOBuffer()
+            @test Ramure.cli(["plan","sync"],output) == 0
+            @test occursin("package A/JuliaProject.toml",String(take!(output)))
+        end
+        @test_throws ArgumentError sync_branch!(root;expected=plan.pin)
+        write(joinpath(root,"untracked"),"keep")
+        @test_throws ArgumentError sync_branch!(root;expected=next.pin)
+        @test read(joinpath(root,"untracked"),String) == "keep"
+        rm(joinpath(root,"untracked"))
+        @test sync_branch!(root;expected=next.pin).state == :current
+        @test git("rev-parse","HEAD") == team("rev-parse","HEAD")
+        git("commit","--allow-empty","-qm","local")
+        @test sync_status(root).state == :ahead
+        team("commit","--allow-empty","-qm","team")
+        divergent = fetch_updates!(root)
+        @test divergent.state == :diverged
+        @test_throws ArgumentError sync_branch!(root;expected=divergent.pin)
+        git("switch","-q","--detach")
+        @test sync_status(root).state == :detached
+    end
+end
+
+@testset "Qualification matches a complete lock and execution context" begin
+    bytes = collect(codeunits("manifest_format = \"2.0\"\njulia_version = \"$VERSION\"\n"))
+    check(catalogue;kwargs...) = qualification_status(bytes,catalogue;profile="ci",kwargs...)
+    baseline = check(nothing)
+    @test baseline.state === :no_catalogue
+    row = Dict{String,Any}("manifest_sha256"=>baseline.digest,"julia"=>string(VERSION),
+        "platform"=>Sys.MACHINE,"profile"=>"ci","passed"=>true,"evidence"=>"run/123")
+    catalog = Dict("schema"=>1,"runs"=>[row])
+    @test check(catalog).evidence == "run/123"
+    @test check(catalog;platform="other").state === :unverified
+    @test check(catalog;julia=v"1.0.0").state === :runtime_mismatch
+    @test qualification_status(bytes,catalog;profile="other").state === :unverified
+    append!(bytes,codeunits("# changed"))
+    @test check(catalog).state === :unverified
+    append!(bytes,codeunits("\n[[deps.Local]]\npath = \"local\"\n"))
+    @test check(catalog).state === :local_sources
+end
+
+@testset "CI qualification tests the actual root dependency environment" begin
+    mktempdir() do directory
+        root = realpath(directory)
+        cd(root) do
+            write("Project.toml","name = \"Demo\"\nuuid = \"daed31ca-d7b0-43d6-a9a2-ce1f01fc4233\"\nversion = \"1.0.0\"\n")
+            write(joinpath(mkdir("src"),"Demo.jl"),"module Demo end")
+            testfile = joinpath(mkdir("test"),"runtests.jl")
+            write(testfile,"@assert ENV[\"RAMURE_PROFILE\"] == \"ci\"\n@assert isempty(ARGS)")
+            run(Ramure.julia_command(root,["-e","using Pkg; Pkg.resolve(;io=devnull)"]))
+            dest = joinpath(root,"catalogue.toml")
+            @test Ramure.cli(["qualify","ci","build/42",dest],IOBuffer()) == 0
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 0
+            @test Ramure.cli(["qualification","other",dest],IOBuffer()) == 1
+            @test_throws ArgumentError qualify!("ci","run",dest)
+            write("Project.toml",read("Project.toml",String)*"# changed\n")
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 1
+            rm(dest)
+            write(testfile,"exit(0)")
+            @test_throws "did not complete" qualify!("ci","run",dest)
+            @test !ispath(dest)
+            write(testfile,"write(\"Project.toml\",\"[deps]\\n\")")
+            @test_throws "inputs changed" qualify!("ci","run",dest)
+            @test !ispath(dest)
+        end
+    end
+end
+
+@testset "Qualification binds workspace test and application projects" begin
+    mktempdir() do directory
+        root = realpath(directory)
+        cd(root) do
+            id = "daed31ca-d7b0-43d6-a9a2-ce1f01fc4233"
+            write("Project.toml","name='Demo'\nuuid='$id'\nversion='1.0.0'\n[workspace]\nprojects=['test','app']\n")
+            write(joinpath(mkdir("src"),"Demo.jl"),"module Demo end")
+            write(joinpath(mkdir("app"),"Project.toml"),"name='Child'\nuuid='8ac55285-330e-46ff-955b-e6b85013cbb4'\nversion='1.0.0'\n")
+            write(joinpath(mkdir("app/src"),"Child.jl"),"module Child end")
+            write(joinpath(mkdir("test"),"Project.toml"),"[deps]\nDemo='$id'\n")
+            write("test/runtests.jl","@assert basename(dirname(Base.active_project())) == \"test\"")
+            run(Ramure.julia_command(root,["-e","using Pkg; Pkg.resolve(;io=devnull)"]))
+            dest = joinpath(root,"receipt.toml")
+            @test qualify!("ci","run/42",dest) == dest
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 0
+            open(io->println(io,"# changed"),"test/Project.toml","a")
+            @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 1
+            @test_throws ArgumentError Ramure.qualification_members(root,Dict("workspace"=>Dict("projects"=>["../other"])))
         end
     end
 end

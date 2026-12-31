@@ -43,6 +43,7 @@ function push_plan(name, mode, root, group)
     if mode === :publish
         recovery_review(name,root,group,data)
     elseif mode === :integrate
+        any(r -> haskey(r,"remote_base"),items) && invalid("Local-only integrations cannot be pushed")
         get(data,"review",nothing) == integration_pin(name,group,items) ||
             invalid("Push requires a reviewed integration")
         [r["root"] for r in items] == first.(group) || invalid("Integration members changed")
@@ -64,7 +65,7 @@ function push_plan(name, mode, root, group)
         for oid in (candidate,base,tip)
             occursin(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\z",oid) || invalid("Invalid commit")
         end
-        git(path,"show","-s","--format=%P",candidate) == "$base $tip" ||
+        git(path,"show","-s","--format=%P",candidate) == (mode === :publish && base == tip ? base : "$base $tip") ||
             invalid("Unexpected candidate parents")
         git(path,"rev-parse","$candidate^{tree}") == git(path,"rev-parse","$tip^{tree}") ||
             invalid("Unexpected candidate tree")

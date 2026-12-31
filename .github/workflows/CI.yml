@@ -43,3 +43,13 @@ jobs:
           before = TOML.parsefile("Project.toml")
           Pkg.compat("julia", "1.13.0 - 1")
           @assert TOML.parsefile("Project.toml")["ramure"] == before["ramure"]
+      - name: Generate Julia packages with the optional PkgTemplates extension
+        shell: julia --startup-file=no {0}
+        run: |
+          using Pkg
+          run(`git config --global user.name Qualification`)
+          run(`git config --global user.email qualification@example.invalid`)
+          Pkg.activate(; temp=true)
+          Pkg.develop(path=pwd())
+          Pkg.add("PkgTemplates")
+          include(joinpath(pwd(), "test", "pkgtemplates.jl"))

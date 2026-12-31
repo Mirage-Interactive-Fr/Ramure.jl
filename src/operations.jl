@@ -3,7 +3,33 @@
 common_dir(root) = realpath(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
 journal(root) = joinpath(common_dir(root), "ramure-operation.toml")
 headref(root, name) = git(root, "rev-parse", "--verify", "refs/heads/$name")
-function with_locks(f, members)
+participant_file(dir) = joinpath(dir, "ramure-participant.toml")
+
+# A later operation may use a different first member. Check both this
+# repository's own journal and any group it joined before the interruption.
+function check_participant(dir, recovering)
+    local_file = joinpath(dir, "ramure-operation.toml")
+    marker = participant_file(dir)
+    files = [local_file]
+    if ispath(marker) || islink(marker)
+        isfile(marker) && !islink(marker) || invalid("Invalid participant record at $dir")
+        record = TOML.parsefile(marker)
+        length(record) == 1 || invalid("Unexpected participant record at $dir")
+        owner = get(record, "journal", "")
+        owner isa String && isabspath(owner) && basename(owner) == "ramure-operation.toml" &&
+            isfile(owner) && !islink(owner) || invalid("Inspect missing group journal at $dir")
+        push!(files, owner)
+    end
+    for file in files
+        islink(file) && invalid("Linked operation journal at $dir")
+        ispath(file) || continue
+        file == recovering && continue
+        get(TOML.parsefile(file), "complete", false) === true ||
+            invalid("Pending group operation. Resume from $file")
+    end
+end
+
+function with_locks(f, members; recovering=nothing)
     locations = sort!([common_dir(first(m)) for m in members])
     allunique(locations) || invalid("Duplicate repository")
     held = Any[]
@@ -13,10 +39,28 @@ function with_locks(f, members)
             lock = mkpidlock(path; wait=false, mode=0o600)
             push!(held, lock)
         end
+        foreach(dir -> check_participant(dir, recovering), locations)
         return f()
     finally
         foreach(close, reverse(held))
     end
+end
+
+function mark_participants(file, members)
+    for (root, _) in Iterators.drop(members,1)
+        write_journal(participant_file(common_dir(root)), Dict("journal"=>file))
+    end
+end
+
+function finish_group(file, data, members)
+    data["complete"] = true
+    write_journal(file, data)
+    for (root, _) in Iterators.drop(members,1)
+        marker = participant_file(common_dir(root))
+        isfile(marker) && !islink(marker) && TOML.parsefile(marker) == Dict("journal"=>file) &&
+            rm(marker)
+    end
+    return data
 end
 
 function write_journal(file, data)
@@ -53,8 +97,19 @@ function verify_origin(root, origin, dev, base, branch, tip; require_branch=fals
     end
 end
 
-function prepare(name, members, mode)
-    rows = plan_checkout(name, members)
+function prepare(name, members, mode; local_ahead=false)
+    pins = Dict{String,Pair{String,String}}()
+    if local_ahead
+        mode == "integrate" || invalid("Local bases require integration review")
+        for (root,origin) in members
+            haskey(pins,origin) && invalid("Duplicate origin in local review")
+            dev = read_project(root).integration
+            check_branch(root,dev)
+            remote = git(root,"rev-parse","--verify","refs/remotes/origin/$dev")
+            pins[origin] = remote => headref(root,dev)
+        end
+    end
+    rows = _checkout_rows(name, members, pins)
     records = Dict{String,String}[]
     for (row, (_, origin)) in zip(rows, members)
         p = read_project(row.root)
@@ -65,10 +120,12 @@ function prepare(name, members, mode)
             row.tip != row.base || invalid("No changes to integrate in $(row.root)")
             occupied(row.root, p.integration) && invalid("Integration branch is in use at $(row.root)")
         end
-        verify_origin(row.root, origin, p.integration, row.base, row.branch, row.tip)
+        remote = local_ahead ? first(pins[origin]) : row.base
+        verify_origin(row.root, origin, p.integration, remote, row.branch, row.tip)
         push!(records, Dict("root"=>row.root, "base"=>row.base, "tip"=>row.tip,
                             "previous"=>repo.branch, "previous_oid"=>repo.head,
                             "dev"=>p.integration, "branch"=>row.branch, "action"=>string(row.action)))
+        local_ahead && (last(records)["remote_base"] = remote)
     end
     return records
 end
@@ -101,14 +158,15 @@ function check_record(r, member, mode, name)
         return :done
     end
     current == base || invalid("Integration ref moved at $root")
-    row = checkout_row(p, branch, last(member))
+    reviewed = haskey(r,"remote_base") ? (r["remote_base"] => base) : nothing
+    row = checkout_row(p, branch, last(member);reviewed)
     row.tip == tip || invalid("Feature moved at $root")
     if mode == "checkout" && row.action == :current
         return :done
     end
     repo.branch == r["previous"] && repo.head == r["previous_oid"] ||
         invalid("Working copy changed at $root")
-    verify_origin(root, last(member), dev, base, branch, tip)
+    verify_origin(root, last(member), dev, get(r,"remote_base",base), branch, tip)
     if mode == "integrate"
         occupied(root, dev) && invalid("Integration branch is in use at $root")
         headref(root, branch) == tip || invalid("Missing feature")
@@ -150,6 +208,7 @@ function apply_group(file, data, members)
     for (r, member) in zip(rows, members)
         check_record(r, member, mode, data["name"])
     end
+    mark_participants(file, members)
     for (r, member) in zip(rows, members)
         action = check_record(r, member, mode, data["name"])
         if action != :done
@@ -158,15 +217,22 @@ function apply_group(file, data, members)
         r["state"] = "done"
         write_journal(file, data)
     end
-    data["complete"] = true
-    write_journal(file, data)
-    return data
+    # A later checkout or ref transaction can run hooks touching earlier members.
+    for (r, member) in zip(rows, members)
+        check_record(r, member, mode, data["name"]) == :done ||
+            invalid("Group changed before completion at " * r["root"])
+    end
+    return finish_group(file, data, members)
 end
 
 function integration_pin(name, group, rows)
     length(group) == length(rows) || invalid("Integration group changed")
     io = IOBuffer()
     for ((_,origin),r) in zip(group,rows)
+        if haskey(r,"remote_base")
+            remote = r["remote_base"]
+            print(io,"local-ahead-v1:",ncodeunits(remote),':',remote)
+        end
         for value in ("integration-v1",name,origin,r["root"],r["dev"],r["base"],
                       r["branch"],r["tip"],r["previous"],r["previous_oid"])
             print(io,ncodeunits(value),':',value)
@@ -176,15 +242,16 @@ function integration_pin(name, group, rows)
 end
 
 """Preflight the ordered group against its origins without creating merge commits."""
-function integration_review(name, members=feature_members(name))
+function integration_review(name, members=feature_members(name); local_ahead=false)
     group = collect(members)
-    rows = prepare(name,group,"integrate")
+    rows = prepare(name,group,"integrate";local_ahead)
     return (;rows,pin=integration_pin(name,group,rows))
 end
 
-function start_group(name, members, mode, validate; expected=nothing)
+function start_group(name, members, mode, validate; expected=nothing, local_ahead=false)
+    local_ahead && isnothing(expected) && invalid("Local integration requires a review pin")
     group = collect(members)
-    rows = prepare(name, group, mode)
+    rows = prepare(name, group, mode;local_ahead)
     pin = mode == "integrate" ? integration_pin(name,group,rows) : nothing
     isnothing(expected) || expected == pin || invalid("Integration plan changed")
     file = journal(first(group).first)
@@ -192,7 +259,7 @@ function start_group(name, members, mode, validate; expected=nothing)
         if isfile(file)
             TOML.parsefile(file)["complete"] || invalid("An incomplete operation needs review")
         end
-        rows == prepare(name, group, mode) || invalid("Plan changed")
+        rows == prepare(name, group, mode;local_ahead) || invalid("Plan changed")
         if mode == "integrate"
             candidates!(rows)
             validate(deepcopy(rows)) === true || invalid("Candidate qualification failed")
@@ -208,16 +275,19 @@ end
 checkout!(name, members=feature_members(name)) = start_group(name, members, "checkout", nothing)
 
 """Merge a feature into unoccupied local integration branches after candidate validation."""
-integrate!(name, members=feature_members(name); validate, expected=nothing) = start_group(name, members, "integrate", validate; expected)
+integrate!(name, members=feature_members(name); validate, expected=nothing, local_ahead=false) =
+    start_group(name, members, "integrate", validate; expected, local_ahead)
 
 """Resume an interrupted local operation only if its participants and expected refs still match."""
 function resume!(name, members=feature_members(name); expected=nothing)
     group = collect(members)
     isempty(group) && invalid("Empty group")
-    return with_locks(group) do
-        file = journal(first(group).first)
+    file = journal(first(group).first)
+    return with_locks(group; recovering=file) do
         data = TOML.parsefile(file)
         data["name"] == name || invalid("Different pending feature")
+        any(r -> haskey(r,"remote_base"),data["rows"]) && isnothing(expected) &&
+            invalid("Local integration requires a review pin")
         if haskey(data,"review") || !isnothing(expected)
             data["mode"] == "integrate" && get(data,"review",nothing) == expected &&
                 expected == integration_pin(name,group,data["rows"]) ||
@@ -225,6 +295,57 @@ function resume!(name, members=feature_members(name); expected=nothing)
         end
         data["complete"] && return data
         return apply_group(file, data, group)
+    end
+end
+
+"""Review existing local two-parent merges against their original feature and remote base."""
+function adoption_review(name, members=feature_members(name))
+    group = collect(members)
+    isempty(group) && invalid("Empty group")
+    allunique(common_dir(first(m)) for m in group) || invalid("Duplicate repository")
+    records = Dict{String,String}[]
+    branch = "feature/$name"
+    for (root, origin) in group
+        p = read_project(root)
+        repo = inspect_repo(root)
+        dev = p.integration
+        repo.root == p.root && repo.branch == dev && !repo.dirty ||
+            invalid("Check out a clean $dev at $root")
+        check_branch(root,dev)
+        check_branch(root,branch)
+        branch in (dev,p.publication) && invalid("Feature overlaps a reserved branch")
+        check_idle(root)
+        candidate = headref(root,dev)
+        base = git(root,"rev-parse","--verify","refs/remotes/origin/$dev")
+        tip = headref(root,branch)
+        tip != base && repo.head == candidate &&
+            git(root,"show","-s","--format=%P",candidate) == "$base $tip" ||
+            invalid("Expected an integration of $branch directly onto origin/$dev at $root")
+        git(root,"merge-base","--is-ancestor",base,tip)
+        git(root,"rev-parse","$candidate^{tree}") == git(root,"rev-parse","$tip^{tree}") ||
+            invalid("Merge differs from the feature at $root")
+        push_destination(root,origin)
+        verify_origin(root,origin,dev,base,branch,tip)
+        push!(records,Dict("root"=>repo.root,"dev"=>dev,"branch"=>branch,"base"=>base,
+            "tip"=>tip,"candidate"=>candidate,"previous"=>dev,"previous_oid"=>candidate,
+            "action"=>"adopt","state"=>"done"))
+    end
+    return (;rows=records,pin=integration_pin(name,group,records))
+end
+
+"""Test and record a reviewed local integration without moving any local or remote ref."""
+function adopt_integration!(name, members=feature_members(name); expected, validate)
+    group = collect(members)
+    isempty(group) && invalid("Empty group")
+    return with_locks(group) do
+        review = adoption_review(name,group)
+        review.pin == expected || invalid("Adoption plan changed")
+        validate(deepcopy(review.rows)) === true || invalid("Candidate qualification failed")
+        adoption_review(name,group) == review || invalid("Integration changed during qualification")
+        data = Dict{String,Any}("name"=>name,"mode"=>"integrate","complete"=>true,
+                                "review"=>review.pin,"rows"=>review.rows)
+        write_journal(journal(first(group).first),data)
+        return data
     end
 end
 

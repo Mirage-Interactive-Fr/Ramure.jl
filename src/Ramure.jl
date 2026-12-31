@@ -7,18 +7,40 @@ using TOML
 import Pkg
 using SHA: sha256
 using FileWatching.Pidfile: mkpidlock
-export check_julia, julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
+export init_repo!
+export qualification_status, qualify!
+export sync_status, fetch_updates!, sync_branch!
+export doctor, check_julia, julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
 export push_review, push_group!
+export adoption_review, adopt_integration!
+export documentation_pages
+export battery_plan, battery_pin, run_battery
 export feature_members, checkout!, integration_review, integrate!, resume!, operation_status
 export member_tags, release_matrix, release_check, release_pin, set_release!, publish!, pending_publication, resume_publication!
-export open_session!, session_sources, session_context, resolve_session!
+export open_session!, session_sources, session_status, session_context, resolve_session!
 export create_target!, prepare_target!, with_target, run_target, target_extras
 
+function _template_extension()
+    ext = Base.get_extension(@__MODULE__, :RamurePkgTemplatesExt)
+    isnothing(ext) && throw(ArgumentError("Load PkgTemplates with using PkgTemplates before generating a package"))
+    return ext
+end
+
+"""Return an opt-in PkgTemplates plugin. Load PkgTemplates first."""
+template_plugin(; kwargs...) = _template_extension().template_plugin(; kwargs...)
+
+"""Build a PkgTemplates template for GitHub or GitLab with Ramure enabled."""
+package_template(; kwargs...) = _template_extension().package_template(; kwargs...)
+
 include("project.jl")
+include("qualification.jl")
 include("sessions.jl")
 include("targets.jl")
 include("git.jl")
+include("initialization.jl")
 include("workspace.jl")
+include("battery.jl")
+include("documentation.jl")
 include("operations.jl")
 include("release.jl")
 include("matrix.jl")

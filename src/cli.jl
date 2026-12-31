@@ -6,7 +6,15 @@ const CLI_VERSION = let project = joinpath(@__DIR__, "..", "Project.toml")
 end
 
 const USAGE = """
+ramure init [--local | --shared] [--dry-run | --expect PIN]
 ramure status [julia]
+ramure doctor
+ramure qualify PROFILE EVIDENCE NEW_CATALOGUE
+ramure qualification PROFILE [CATALOGUE]
+ramure fetch
+ramure plan sync
+ramure sync --expect PIN
+ramure docs [PAGE]
 ramure new script NAME [EXTRA ...]
 ramure run [--session NAME] TARGET [ARGS ...]
 ramure status julia --session NAME
@@ -15,20 +23,24 @@ ramure checkout NAME [--isolated] [--dry-run]
 ramure resume NAME
 ramure resume publication NAME --expect PIN
 ramure check [--ci]
+ramure plan test FEATURE [INSTANCE ...] [--committed] [--only MEMBER:INSTANCE ...]
+ramure test FEATURE [INSTANCE ...] [--committed] [--jobs N] [--threads N[,M]] [--timeout SECONDS] [--only MEMBER:INSTANCE ...] [--expect PIN]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
 ramure plan push integrate|publish NAME [--isolated]
 ramure push integrate|publish NAME [--isolated] --expect PIN
 ramure plan publish FEATURE
 ramure release set FEATURE PACKAGE CHANGE
 ramure release check FEATURE
-ramure plan integrate NAME [--isolated]
-ramure integrate NAME --test [--isolated] --expect PIN
+ramure plan integrate NAME [--isolated] [--local-ahead]
+ramure plan adopt NAME
+ramure adopt NAME --test --expect PIN
+ramure integrate NAME --test [--isolated] [--local-ahead] --expect PIN
 ramure resume NAME [--isolated] --expect PIN
 ramure publish NAME --test [--product-tags|--all-tags] [--expect PIN]
 ramure plan publish PATH CHANGE [PATH CHANGE ...]
 
 CHANGE is fix, feature, breaking, patch, minor, major or X.Y.Z.
-Integration and push plans contact origins. Other plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
+Integration, adoption and push plans contact origins. Other plans use local refs. Checkout and resume verify origin before modifying local checkouts."""
 
 function arguments(args, first)
     n = length(args) - first + 1
@@ -39,8 +51,39 @@ end
 function cli(args, io)
     if isempty(args) || args == ["--help"] || args == ["-h"]
         println(io, USAGE)
+    elseif length(args) == 2 && first(args) in ("checkout","init") && last(args) in ("--help","-h")
+        println(io,USAGE)
+    elseif first(args) == "init"
+        flags = args[2:end]
+        expected = nothing
+        if length(flags) >= 2 && flags[end-1] == "--expect"
+            expected = pop!(flags)
+            pop!(flags)
+            occursin(r"^[0-9a-f]{64}$",expected) && !("--dry-run" in flags) || invalid(USAGE)
+        end
+        allunique(flags) && count(x -> x != "--dry-run",flags) <= 1 && all(x -> x in ("--local","--shared","--dry-run"),flags) || invalid(USAGE)
+        dry_run = "--dry-run" in flags
+        shared = "--local" in flags ? false : "--shared" in flags ? true : nothing
+        result = init_repo!(; shared, dry_run,expected)
+        label = dry_run ? "Plan $(result.action)" :
+            get((;enable="Enabled locally",create="Created",append="Added shared settings",unchanged="Already configured"),result.action,"Ramure")
+        println(io,label," ",result.path)
+        dry_run && println(io,"Review ",result.pin)
+        hasproperty(result,:reason) && println(io,"Shared settings deferred. ",result.reason)
     elseif args == ["--version"]
         println(io, "ramure ", CLI_VERSION)
+    elseif first(args) == "docs" && length(args) <= 2
+        pages = documentation_pages()
+        if length(args) == 1
+            println(io,"Documentation ",first(pages).head)
+            foreach(p -> println(io,p.path,"  ",p.title),pages)
+        else
+            index = findfirst(p -> p.path == args[2],pages)
+            isnothing(index) && invalid("Unknown documentation page")
+            print(io,pages[index].source)
+        end
+    elseif first(args) == "test" || (length(args) >= 2 && args[1:2] == ["plan","test"])
+        return battery_cli(args, io)
     elseif length(args) >= 3 && args[1:2] == ["new", "script"]
         println(io, create_target!(args[3]; extras=args[4:end]))
     elseif length(args) >= 2 && first(args) == "run"
@@ -57,12 +100,42 @@ function cli(args, io)
     elseif length(args) == 4 && args[1:3] == ["status","julia","--session"]
         context = session_context(args[4])
         println(io, "Project ", context.root)
-        for (uuid,source) in sort!(collect(session_sources(context.session)); by=first)
+        for row in session_local_sources(args[4],get(ENV,"RAMURE_WORKSPACE",inspect_repo().root))
+            println(io,"Local dependency ",row.name," ",row.id," ",row.path," ",row.head)
+        end
+        report = session_status(context.session)
+        println(io,"Workspace ",report.state," ",something(report.manifest,""))
+        for (uuid,source) in sort!(collect(report.sources); by=first)
             println(io, uuid, " ", source)
         end
+        isempty(report.problems) || invalid(join(report.problems,"\n"))
+    elseif args == ["fetch"] || args == ["plan","sync"] || (length(args) == 3 && args[1:2] == ["sync","--expect"])
+        plan = first(args) == "fetch" ? fetch_updates!() : first(args) == "sync" ? sync_branch!(;expected=args[3]) : sync_status()
+        println(io,plan.state," ",plan.branch," ",plan.upstream," ahead=",plan.ahead," behind=",plan.behind)
+        plan.environment && println(io,"Julia environment files differ")
+        for path in plan.environment_files
+            println(io,"  ",escape_string(path))
+        end
+        plan.state == :behind && println(io,"Review ",plan.pin)
+    elseif length(args) == 4 && first(args) == "qualify"
+        println(io,qualify!(args[2],args[3],args[4]))
+    elseif length(args) in (2,3) && first(args) == "qualification"
+        manifest = julia_status().manifest
+        isnothing(manifest) && invalid("No manifest selected")
+        catalogue = length(args) == 3 ? TOML.parsefile(args[3]) : nothing
+        project = joinpath(realpath(pwd()),"Project.toml")
+        result = qualification_status(read(manifest),catalogue;profile=args[2],
+            project=dirname(manifest) == dirname(project) ? read(project) : nothing,root=dirname(project))
+        println(io,result.state," ",result.digest," ",something(result.evidence,""))
+        return result.state === :matched ? 0 : 1
+    elseif args == ["doctor"]
+        diagnosis = doctor()
+        println(io,"Julia environment: ",diagnosis.state)
+        println(io,"Manifest: ",something(diagnosis.manifest,"(none)"))
+        foreach(problem -> println(io,"  ",problem),diagnosis.problems)
+        return diagnosis.state == :consistent ? 0 : 1
     elseif args == ["status"]
-        r = inspect_repo()
-        println(io, isempty(r.branch) ? "(detached)" : r.branch, " ", r.head, r.dirty ? " dirty" : " clean")
+        print_repo_status(io)
     elseif args == ["status", "julia"] || args == ["check"] || args == ["check", "--ci"]
         p = read_project()
         validate_workspace(p.root)
@@ -114,12 +187,26 @@ function cli(args, io)
     elseif length(args) == 5 && args[1:2] == ["resume","publication"] && args[4] == "--expect"
         resume_publication!(args[3];expected=args[5])
         println(io, "Completed local publication for ",args[3])
-    elseif length(args) in (3,4) && args[1:2] == ["plan","integrate"] &&
-           (length(args) == 3 || args[4] == "--isolated")
-        name = args[3]
-        group = length(args) == 4 ? session_context(name).session.members : feature_members(name)
-        review = integration_review(name,group)
+    elseif length(args) == 3 && args[1:2] == ["plan","adopt"]
+        review = adoption_review(args[3])
         for row in review.rows
+            println(io,row["root"]," ",row["dev"]," ",row["candidate"]," = ",
+                    row["base"]," + ",row["branch"]," ",row["tip"])
+        end
+        println(io,"Review ",review.pin)
+    elseif length(args) == 5 && args[1] == "adopt" && args[3:4] == ["--test","--expect"]
+        adopt_integration!(args[2];expected=args[5],validate=test_candidates)
+        println(io,"Recorded local integration for ",args[2])
+    elseif length(args) in (3,4,5) && args[1:2] == ["plan","integrate"]
+        name = args[3]
+        flags = args[4:end]
+        local_ahead = !isempty(flags) && last(flags) == "--local-ahead"
+        local_ahead && pop!(flags)
+        isempty(flags) || flags == ["--isolated"] || invalid(USAGE)
+        group = isempty(flags) ? feature_members(name) : session_context(name).session.members
+        review = integration_review(name,group;local_ahead)
+        for row in review.rows
+            local_ahead && println(io,"Local only · origin/",row["dev"]," ",row["remote_base"])
             println(io,row["root"]," ",row["dev"]," ",row["base"]," <- ",row["branch"]," ",row["tip"])
         end
         println(io,"Review ",review.pin)
@@ -127,12 +214,14 @@ function cli(args, io)
         name = args[2]
         flags = args[3:end-2]
         testing = args[1] == "integrate"
+        local_ahead = testing && !isempty(flags) && last(flags) == "--local-ahead"
+        local_ahead && pop!(flags)
         required = testing ? ["--test"] : String[]
         isolated = flags == [required; "--isolated"]
         isolated || flags == required || invalid(USAGE)
         group = isolated ? session_context(name).session.members : feature_members(name)
         if testing
-            integrate!(name,group;validate=test_candidates,expected=args[end])
+            integrate!(name,group;validate=test_candidates,expected=args[end],local_ahead)
         else
             resume!(name,group;expected=args[end])
         end
