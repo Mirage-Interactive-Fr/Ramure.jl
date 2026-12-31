@@ -36,7 +36,7 @@ function feature_members(name, root=get(ENV, "RAMURE_WORKSPACE", pwd()))
         return [dir => git(dir, "remote", "get-url", "origin")]
     end
     feature = table(features, name)
-    checkkeys(feature, ("members", "depends_on", "releases", "build_before_test", "copy_stacks"), "feature $name")
+    checkkeys(feature, ("members", "depends_on", "releases", "build_before_test", "copy_stacks", "local_sources"), "feature $name")
     names = toposort(get(feature, "members", nothing), table(feature, "depends_on"))
     for option in ("build_before_test", "copy_stacks")
         values = get(feature, option, String[])
@@ -44,6 +44,16 @@ function feature_members(name, root=get(ENV, "RAMURE_WORKSPACE", pwd()))
             allunique(values) || invalid("Expected distinct feature members for $option")
     end
     repos = table(cfg, "repositories")
+    local_names = get(feature,"local_sources",String[])
+    local_names isa AbstractVector && allunique(local_names) &&
+        all(k -> k isa String && k ∉ names && haskey(repos,k),local_names) ||
+        invalid("Expected distinct local_sources outside the feature members for $name")
+    for k in local_names
+        row = table(repos,k)
+        checkkeys(row, ("path","origin"), "repository $k")
+        field(row,"path","")
+        field(row,"origin","")
+    end
     members = Pair{String,String}[]
     for key in names
         row = table(repos, key)

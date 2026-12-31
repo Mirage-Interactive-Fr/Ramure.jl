@@ -334,6 +334,25 @@ versions and worktree paths. A mismatch stops target preparation without
 rewriting any files. Set `RAMURE_SESSION_PARENT` consistently to use a
 different existing parent directory.
 
+If a feature needs an unpublished Julia package without changing its branch,
+declare it separately from the repositories you edit. For example, add
+`local_sources = ["Renderer"]` alongside `members` in
+`[ramure.features.navigation]` and define the checkout in the same workspace:
+
+```toml
+[ramure.repositories.Renderer]
+path = "../Renderer"
+origin = "https://example.org/team/Renderer.jl.git"
+```
+
+The key must match the package name. Ramure checks the Git root, origin,
+package identity and path. Only the generated session environment refers
+to the checkout. The package stays on its current branch and is excluded
+from grouped checkout, integration and release. Use trusted sources only.
+Local edits are visible immediately, so this is not a reproducible snapshot.
+`ramure status julia --session navigation` lists the paths and current commits.
+An explicit source and an imported manifest must agree if both name a package.
+
 For tools that need a persistent Julia workspace, run
 `ramure resolve --session navigation` once after isolated checkout.
 This creates a parent Project.toml and Manifest.toml outside the repositories.
