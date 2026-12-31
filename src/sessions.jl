@@ -210,10 +210,54 @@ function session_context(name::AbstractString; root=pwd(), workspace=nothing, pa
         selected = candidate
     end
     isnothing(selected) && invalid("Current project is not a member of this feature")
+    file = joinpath(session.directory,"Project.toml")
+    if isfile(file)
+        data = TOML.parsefile(file)
+        locals = session_local_sources(name,config)
+        get(data,"ramure_local_sources",String[]) == [row.name for row in locals] ||
+            invalid("Session local source list changed. Review the shared environment.")
+        for row in locals
+            get(table(data,"deps"),row.name,nothing) == row.id &&
+                get(table(table(data,"sources"),row.name),"path",nothing) == row.path ||
+                invalid("Session local source changed for $(row.name)")
+        end
+    end
     return (;root=selected, session)
 end
 
-function session_project(session, from)
+"""Inspect explicitly declared local Julia dependencies without switching their branches."""
+function session_local_sources(name, workspace=get(ENV,"RAMURE_WORKSPACE",pwd()))
+    config = definitions(workspace)
+    feature = table(table(config,"features"),name)
+    keys = get(feature,"local_sources",String[])
+    isempty(keys) && return NamedTuple[]
+    group = feature_members(name,workspace)
+    occupied = Set(common_dir(first(m)) for m in group)
+    ids = Set{String}()
+    repos = table(config,"repositories")
+    return map(sort(keys)) do key
+        row = table(repos,key)
+        path = realpath(joinpath(workspace,expanduser(row["path"])))
+        file = joinpath(path,"Project.toml")
+        isfile(file) && !islink(file) || invalid("Missing regular Project.toml for $key")
+        realpath(git(path,"rev-parse","--show-toplevel")) == path || invalid("Expected repository root for $key")
+        common = common_dir(path)
+        common in occupied && invalid("Repeated repository for local source $key")
+        push!(occupied,common)
+        origin = git(path,"remote","get-url","origin")
+        origin == row["origin"] || invalid("Origin changed for local source $key")
+        bytes = read(file)
+        digest = bytes2hex(sha256(bytes))
+        data = TOML.parse(String(bytes))
+        field(data,"name","") == key || invalid("Local package name differs from $key")
+        id = string(Base.UUID(field(data,"uuid","")))
+        id in ids && invalid("Repeated local package UUID for $key")
+        push!(ids,id)
+        (;name=key,id,path,origin,digest,head=git(path,"rev-parse","--verify","HEAD"))
+    end
+end
+
+function session_project(session, from, locals=NamedTuple[])
     selected = session_sources(session)
     deps = Dict{String,String}()
     sources = Dict{String,Dict{String,String}}()
@@ -236,8 +280,23 @@ function session_project(session, from)
             sources[name] = Dict("path"=>path)
         end
     end
+    if !isempty(locals)
+        names = Set(TOML.parsefile(joinpath(p,"Project.toml"))["name"] for p in values(selected))
+        for row in locals
+            (row.name in names || haskey(selected,row.id)) &&
+                invalid("Local source conflicts with session member: $(row.name)")
+            if haskey(deps,row.name) || row.id in values(deps)
+                get(deps,row.name,nothing) == row.id && sources[row.name]["path"] == row.path ||
+                    invalid("Local source conflicts with imported manifest: $(row.name)")
+            end
+            deps[row.name] = row.id
+            sources[row.name] = Dict("path"=>row.path)
+        end
+    end
     projects = sort!([basename(first(member)) for member in session.members])
-    return Dict{String,Any}("workspace"=>Dict("projects"=>projects), "deps"=>deps, "sources"=>sources)
+    project = Dict{String,Any}("workspace"=>Dict("projects"=>projects), "deps"=>deps, "sources"=>sources)
+    isempty(locals) || (project["ramure_local_sources"] = [row.name for row in locals])
+    return project
 end
 
 function check_session_destination(dir)
@@ -255,12 +314,16 @@ Create a shared Julia workspace above the feature worktrees. Optionally import
 local path dependencies from a trusted project with a manifest. Session members
 take precedence by UUID. Existing session environments are never replaced.
 """
-function resolve_session!(name; from=nothing, root=pwd(), workspace=nothing, parent=session_parent())
+function resolve_session!(name; from=nothing, root=pwd(), workspace=nothing, parent=session_parent(),
+                          expected_sources=nothing)
     session = session_context(name; root, workspace, parent).session
     dir = session.directory
     return with_locks(session.members) do
         check_session_destination(dir)
-        project = session_project(session, from)
+        config = isnothing(workspace) ? get(ENV,"RAMURE_WORKSPACE",inspect_repo(root).root) : workspace
+        locals = session_local_sources(name,config)
+        isnothing(expected_sources) || locals == expected_sources || invalid("Local sources changed. Review again.")
+        project = session_project(session, from, locals)
         selected = session_sources(session)
         mktempdir(dir) do stage
             trial = deepcopy(project)
@@ -283,7 +346,8 @@ function resolve_session!(name; from=nothing, root=pwd(), workspace=nothing, par
             save(joinpath(stage, "Manifest.toml"), manifest)
             check_session_destination(dir)
             session_context(name; root, workspace, parent).session.members == session.members &&
-                session_sources(session) == selected && session_project(session, from) == project ||
+                session_sources(session) == selected && session_local_sources(name,config) == locals &&
+                session_project(session, from, locals) == project ||
                 invalid("Session changed during resolution")
             installed = Pair{String,String}[]
             try

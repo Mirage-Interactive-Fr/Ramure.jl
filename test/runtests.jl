@@ -324,6 +324,65 @@ end
     @test_throws ArgumentError Ramure.check_shared(manifest("1.0.0"), manifest("1.0.1"))
 end
 
+@testset "Session dependencies remain outside the feature" begin
+    mktempdir() do parent
+        root = repo(parent,"Client")
+        peer = repo(parent,"Peer")
+        id = "daf172bc-20de-4040-835c-e5cd62c4c6ff"
+        file = joinpath(peer,"Project.toml")
+        write(file,"uuid = \"$id\"\n"*read(file,String))
+        write(joinpath(mkdir(joinpath(peer,"src")),"Peer.jl"),"module Peer end")
+        run(`git -C $peer add .`)
+        run(`git -C $peer commit -qm package`)
+        run(`git -C $peer switch -q -c personal`)
+        write(joinpath(peer,"note"),"local edit")
+        before = inspect_repo(peer)
+        origin = root*".git"
+        run(`git clone -q --bare $root $origin`)
+        run(`git -C $root remote set-url origin $origin`)
+        config = joinpath(parent,"Project.toml")
+        text = """
+        [ramure.repositories.Client]
+        path = "Client"
+        origin = $(repr(origin))
+        [ramure.repositories.Peer]
+        path = "Peer"
+        origin = "https://example.invalid/Peer"
+        [ramure.features.demo]
+        members = ["Client"]
+        local_sources = ["Peer"]
+        """
+        for bad in ("[\"Client\"]","[\"Peer\",\"Peer\"]","[\"Absent\"]")
+            write(config,replace(text,"[\"Peer\"]"=>bad))
+            @test_throws ArgumentError feature_members("demo",parent)
+        end
+        write(config,replace(text,"example.invalid"=>"changed.invalid"))
+        @test_throws "Origin changed" Ramure.session_local_sources("demo",parent)
+        write(config,text)
+        group = feature_members("demo",parent)
+        @test group == [realpath(root)=>origin]
+        session = open_session!("demo",group;parent)
+        @test length(session.members) == 1
+        options = (;root,workspace=parent,parent)
+        review = Ramure.session_local_sources("demo",parent)
+        @test only(review).id == id
+        original = read(file,String)
+        write(file,original*"\n# changed")
+        @test_throws "Local sources changed" resolve_session!("demo";options...,expected_sources=review)
+        @test !isfile(joinpath(session.directory,"Project.toml"))
+        write(file,original)
+        manifest = resolve_session!("demo";options...,expected_sources=review)
+        @test Ramure.identities(Ramure.manifest_data(manifest))[id][3] == realpath(peer)
+        @test session_status(session).state === :matched
+        @test session_context("demo";options...).session.members == session.members
+        write(config,replace(text,"[\"Peer\"]"=>"[]"))
+        @test_throws "source list changed" session_context("demo";options...)
+        @test inspect_repo(peer) == before
+        @test read(joinpath(peer,"note"),String) == "local edit"
+        @test read(file,String) == original
+    end
+end
+
 @testset "isolated sessions keep the primary checkouts" begin
     mktempdir() do parent
         root = repo(parent, "Library")

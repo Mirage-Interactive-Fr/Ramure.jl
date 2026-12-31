@@ -100,6 +100,9 @@ function cli(args, io)
     elseif length(args) == 4 && args[1:3] == ["status","julia","--session"]
         context = session_context(args[4])
         println(io, "Project ", context.root)
+        for row in session_local_sources(args[4],get(ENV,"RAMURE_WORKSPACE",inspect_repo().root))
+            println(io,"Local dependency ",row.name," ",row.id," ",row.path," ",row.head)
+        end
         report = session_status(context.session)
         println(io,"Workspace ",report.state," ",something(report.manifest,""))
         for (uuid,source) in sort!(collect(report.sources); by=first)
