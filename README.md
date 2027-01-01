@@ -391,6 +391,33 @@ the local commit must descend from the remote commit. This operation never
 publishes the local commits. Synchronize the integration branch before
 integrating any feature.
 
+## Require CI before publication (optional)
+
+Add this table to the Project.toml of each package or application that needs
+a release gate. Use the exact job names displayed by GitHub Actions.
+
+```toml
+[ramure.ci]
+provider = "github"
+workflow = "CI.yml"
+required_jobs = ["Linux", "Windows", "macOS"]
+```
+
+Run the workflow on pushes to the integration branch (normally dev). Install
+the GitHub CLI on the publishing host and authenticate it for read access to
+Actions. After pushing dev, wait for the workflow to complete. Ramure checks
+the latest push run for that branch and exact commit. The workflow and every
+listed job must succeed. Missing, skipped or duplicate required jobs block
+publication. Re-run failed jobs and retry the same operation. Update the list
+when renaming jobs or changing the platform matrix.
+
+The policy comes from each integrated commit. Ramure checks the group before
+creating release refs, on resumption and before sending pending releases.
+The release commit has the same tree as the tested commit. This policy adds
+no CI requests to local work, integration, dev pushes or offline planning.
+Omit the table to disable the gate. Only github.com is supported here.
+Direct Git operations and external registry requests remain independent.
+
 ## Release matrix
 
 Ramure accepts workspace-based release plans. Choices
