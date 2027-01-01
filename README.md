@@ -466,8 +466,17 @@ ramure integrate navigation --test --isolated --local-ahead --expect PIN
 ```
 
 Review both commit IDs for each repository. The digest covers both. Resume with
-the original digest as above. Ramure rejects a push of this local-only operation.
-This option still requires read access to each origin.
+the original digest as above. The usual integration push includes earlier local
+commits. If the journal has since changed, review all accumulated commits on
+the integration lines of the named group from the original workspace.
+
+```sh
+ramure plan push dev navigation
+ramure push dev navigation --expect PIN
+```
+
+Only fast-forwards are allowed. After partial delivery, run the plan again
+and use its new digest. Already synchronized repositories are skipped.
 
 To send the completed integration, review the destinations and commits first.
 Each push has its own digest. Send the integration before preparing a publication,

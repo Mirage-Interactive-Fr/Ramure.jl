@@ -36,19 +36,32 @@ function push_state(root, origin, updates, candidate, release_tags)
 end
 
 function push_plan(name, mode, root, group)
-    data = operation_status(first(group).first)
-    data["complete"] && data["name"] == name && data["mode"] == String(mode) ||
-        invalid("Expected a completed local $mode operation for $name")
-    items = data["rows"]
-    if mode === :publish
-        recovery_review(name,root,group,data)
-    elseif mode === :integrate
-        any(r -> haskey(r,"remote_base"),items) && invalid("Local-only integrations cannot be pushed")
-        get(data,"review",nothing) == integration_pin(name,group,items) ||
-            invalid("Push requires a reviewed integration")
-        [r["root"] for r in items] == first.(group) || invalid("Integration members changed")
+    if mode === :dev
+        items = map(group) do (path, _)
+            check_idle(path)
+            project = read_project(path)
+            dev = project.integration
+            dev != project.publication || invalid("Use publish for the publication line")
+            check_branch(path,dev)
+            tip = headref(path,dev)
+            base = git(path,"rev-parse","--verify","refs/remotes/origin/$dev")
+            git(path,"merge-base","--is-ancestor",base,tip)
+            Dict("root"=>path,"dev"=>dev,"base"=>base,"tip"=>tip,"candidate"=>tip)
+        end
     else
-        invalid("Select integrate or publish")
+        data = operation_status(first(group).first)
+        data["complete"] && data["name"] == name && data["mode"] == String(mode) ||
+            invalid("Expected a completed local $mode operation for $name")
+        items = data["rows"]
+        if mode === :publish
+            recovery_review(name,root,group,data)
+        elseif mode === :integrate
+            get(data,"review",nothing) == integration_pin(name,group,items) ||
+                invalid("Push requires a reviewed integration")
+            [r["root"] for r in items] == first.(group) || invalid("Integration members changed")
+        else
+            invalid("Select dev, integrate or publish")
+        end
     end
     origins = Dict(group)
     rows = NamedTuple[]
@@ -65,13 +78,13 @@ function push_plan(name, mode, root, group)
         for oid in (candidate,base,tip)
             occursin(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\z",oid) || invalid("Invalid commit")
         end
-        git(path,"show","-s","--format=%P",candidate) == (mode === :publish && base == tip ? base : "$base $tip") ||
+        mode === :dev || git(path,"show","-s","--format=%P",candidate) == (mode === :publish && base == tip ? base : "$base $tip") ||
             invalid("Unexpected candidate parents")
         git(path,"rev-parse","$candidate^{tree}") == git(path,"rev-parse","$tip^{tree}") ||
             invalid("Unexpected candidate tree")
         item["dev"] == project.integration || invalid("Integration line changed")
         check_branch(path,project.integration)
-        updates = ["refs/heads/" * project.integration => (mode === :publish ? tip : base)]
+        updates = ["refs/heads/" * project.integration => (mode === :publish ? tip : get(item,"remote_base",base))]
         if mode === :publish
             check_branch(path,project.publication)
             push!(updates,"refs/heads/" * project.publication => base)
@@ -80,7 +93,7 @@ function push_plan(name, mode, root, group)
                     push!(updates,"refs/tags/" * tag => "")
                 end
             end
-        else
+        elseif mode === :integrate
             branch = "feature/$name"
             check_branch(path,branch)
             item["branch"] == branch && headref(path,branch) == tip || invalid("Feature advanced")
@@ -101,7 +114,7 @@ function push_plan(name, mode, root, group)
 end
 
 function push_group(name,mode,root,isolated)
-    mode in (:integrate,:publish) || invalid("Select integrate or publish")
+    mode in (:dev,:integrate,:publish) || invalid("Select dev, integrate or publish")
     isolated || return feature_members(name,root)
     mode === :integrate || invalid("Publication uses the original workspace")
     return session_context(name;workspace=root).session.members
@@ -113,7 +126,7 @@ function push_review(name,mode;root=get(ENV,"RAMURE_WORKSPACE",pwd()),isolated=f
     push_plan(name,mode,root,group)
 end
 
-"""Send exactly the reviewed Git refs, atomically per origin. Repeat with the same pin to resume."""
+"""Send exactly the reviewed Git refs, atomically per origin. Replan dev pushes after partial progress."""
 function push_group!(name,mode;expected,root=get(ENV,"RAMURE_WORKSPACE",pwd()),isolated=false)
     group = push_group(name,mode,root,isolated)
     return with_locks(group) do
@@ -131,7 +144,10 @@ function push_group!(name,mode;expected,root=get(ENV,"RAMURE_WORKSPACE",pwd()),i
             state() === :sent || invalid("Unconfirmed push at $path")
         end
         final = push_plan(name,mode,root,group)
-        final.pin == expected && all(row -> row.state === :sent, final.rows) ||
+        identity_refs(row) = (row.path,row.candidate,first.(row.updates))
+        unchanged = mode === :dev ? (push_group(name,mode,root,isolated) == group &&
+            identity_refs.(final.rows) == identity_refs.(plan.rows)) : final.pin == expected
+        unchanged && all(row -> row.state === :sent, final.rows) ||
             invalid("Remote verification failed")
         return final
     end
