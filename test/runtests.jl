@@ -466,8 +466,14 @@ end
                 @test locked[uuid][3] == realpath(dest)
                 @test session_status(session).state === :matched
                 saved = read(lockfile,String)
-                redirected = replace(saved,realpath(dest)=>realpath(root))
-                @test redirected != saved
+                # Pkg may normalize separators and TOML escapes Windows paths.
+                function redirected_manifest(name, path)
+                    manifest = Ramure.TOML.parse(saved)
+                    only(manifest["deps"][name])["path"] = path
+                    return sprint(Ramure.TOML.print, manifest)
+                end
+                redirected = redirected_manifest("Library", realpath(root))
+                @test only(Ramure.TOML.parse(redirected)["deps"]["Library"])["path"] == realpath(root)
                 write(lockfile,redirected)
                 @test session_status(session).state === :mismatch
                 @test_throws "expected" Ramure.cli(["status","julia","--session","example"],IOBuffer())
@@ -475,9 +481,9 @@ end
                 @test read(lockfile,String) == redirected
                 other = mkdir(joinpath(source,"PeerCopy"))
                 cp(joinpath(peer,"Project.toml"),joinpath(other,"Project.toml"))
-                write(lockfile,replace(saved,realpath(peer)=>realpath(other)))
+                write(lockfile,redirected_manifest("Peer", realpath(other)))
                 @test any(occursin("Peer declared path differs",p) for p in session_status(session).problems)
-                write(lockfile,replace(saved,realpath(peer)=>joinpath(source,"missing")))
+                write(lockfile,redirected_manifest("Peer", joinpath(source,"missing")))
                 @test any(occursin("Peer missing",p) for p in session_status(session).problems)
                 write(lockfile,saved)
                 @test read(seed) == original_seed
