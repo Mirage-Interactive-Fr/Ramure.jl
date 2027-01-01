@@ -1,7 +1,7 @@
 name = "Ramure"
 uuid = "e8cb6aec-a336-4130-b1c1-0ccb6e5dfabd"
 authors = ["Mirage Interactive contributors"]
-version = "0.2.10"
+version = "0.2.11"
 license = "EUPL-1.2"
 
 [deps]
@@ -32,6 +32,18 @@ schema = 1
 kind = "package"
 integration_line = "dev"
 publication_line = "main"
+
+[ramure.ci]
+provider = "github"
+workflow = "CI.yml"
+required_jobs = [
+    "Julia 1.13 on ubuntu-latest",
+    "Julia 1.13 on windows-latest",
+    "Julia 1.13 on macos-latest",
+    "Julia 1.14.0-rc1 on ubuntu-latest",
+    "Julia 1.14.0-rc1 on windows-latest",
+    "Julia 1.14.0-rc1 on macos-latest",
+]
 
 [ramure.targets.test]
 script = "test/runtests.jl"

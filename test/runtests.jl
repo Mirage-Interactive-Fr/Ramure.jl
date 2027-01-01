@@ -466,8 +466,14 @@ end
                 @test locked[uuid][3] == realpath(dest)
                 @test session_status(session).state === :matched
                 saved = read(lockfile,String)
-                redirected = replace(saved,realpath(dest)=>realpath(root))
-                @test redirected != saved
+                # Pkg may normalize separators and TOML escapes Windows paths.
+                function redirected_manifest(name, path)
+                    manifest = Ramure.TOML.parse(saved)
+                    only(manifest["deps"][name])["path"] = path
+                    return sprint(Ramure.TOML.print, manifest)
+                end
+                redirected = redirected_manifest("Library", realpath(root))
+                @test only(Ramure.TOML.parse(redirected)["deps"]["Library"])["path"] == realpath(root)
                 write(lockfile,redirected)
                 @test session_status(session).state === :mismatch
                 @test_throws "expected" Ramure.cli(["status","julia","--session","example"],IOBuffer())
@@ -475,9 +481,9 @@ end
                 @test read(lockfile,String) == redirected
                 other = mkdir(joinpath(source,"PeerCopy"))
                 cp(joinpath(peer,"Project.toml"),joinpath(other,"Project.toml"))
-                write(lockfile,replace(saved,realpath(peer)=>realpath(other)))
+                write(lockfile,redirected_manifest("Peer", realpath(other)))
                 @test any(occursin("Peer declared path differs",p) for p in session_status(session).problems)
-                write(lockfile,replace(saved,realpath(peer)=>joinpath(source,"missing")))
+                write(lockfile,redirected_manifest("Peer", joinpath(source,"missing")))
                 @test any(occursin("Peer missing",p) for p in session_status(session).problems)
                 write(lockfile,saved)
                 @test read(seed) == original_seed
@@ -1328,5 +1334,73 @@ end
         @test getproperty.(partial.rows,:state) == [:sent,:pending]
         @test all(r -> r.state == :sent,send(partial.pin).rows)
         @test all(d -> Ramure.headref(d*".git","dev") == Ramure.headref(d,"dev"),(a,b))
+    end
+end
+
+@testset "Publication requires the configured CI matrix at the integrated commit" begin
+    jobs = ["Windows", "Linux", "macOS"]
+    policy(required) = Ramure.ci_policy(Dict("ci"=>Dict{String,Any}(
+        "provider"=>"github","workflow"=>"CI.yml","required_jobs"=>required)))
+    @test isnothing(Ramure.ci_policy(Dict()))
+    @test_throws ArgumentError policy(String[])
+    @test_throws ArgumentError policy(["Linux","Linux"])
+    tip = repeat("a",40)
+    green = ["$name\tcompleted\tsuccess" for name in jobs]
+    run = "42\t$tip\tcompleted\tsuccess"
+    function verify(runs, results)
+        function query(endpoint, jq, fields...)
+            if endswith(endpoint,"/runs")
+                @test endpoint == "repos/team/example/actions/workflows/CI.yml/runs"
+                @test "head_sha=$tip" in fields && "branch=next" in fields && "event=push" in fields
+                return runs
+            end
+            @test endpoint == "repos/team/example/actions/runs/42/jobs"
+            return results
+        end
+        Ramure.check_github_ci(policy(jobs),"git@github.com:team/example.git","next",tip;query)
+    end
+    @test endswith(verify([run],green),"/runs/42")
+    @test_throws "No matching" verify(String[],green)
+    @test_throws "Unexpected" verify([replace(run,tip=>repeat("b",40))],green)
+    for result in ("queued\t","in_progress\t","completed\tfailure","completed\tcancelled")
+        @test_throws ArgumentError verify(["42\t$tip\t$result"],green)
+    end
+    @test_throws "Windows" verify([run],green[2:end])
+    @test_throws "Windows" verify([run],[green; green[1]])
+    for conclusion in ("skipped","cancelled","failure","neutral")
+        @test_throws "Windows" verify([run],["Windows\tcompleted\t$conclusion"; green[2:end]])
+    end
+end
+
+@testset "CI is opt-in and publication reads policy from dev, not the checkout" begin
+    mktempdir() do parent
+        root = repo(parent,"Library")
+        git(args...) = Ramure.git(root,args...)
+        file = joinpath(root,"Project.toml")
+        original = read(file,String)
+        write(file,replace(original,"0.5.2"=>"0.5.3"),"""
+        [ramure.ci]
+        provider = "github"
+        workflow = "CI.yml"
+        required_jobs = ["Windows"]
+        """)
+        git("commit","-qam","require CI")
+        git("switch","-qc","feature/local")
+        remote = joinpath(parent,"origin.git")
+        git("clone","-q","--bare",root,remote)
+        git("remote","set-url","origin",remote)
+        git("fetch","-q","origin")
+        write(file,original)
+        git("commit","-qam","other checkout")
+        refs = git("show-ref")
+        plan = release_matrix("local";root)
+        @test release_check(plan)
+        @test only(plan).proposed == v"0.5.3"
+        @test_throws "github.com origin" publish!("local";root,tag_mode=:local,validate=Returns(true))
+        @test git("show-ref") == refs
+        @test isnothing(pending_publication("local";root))
+        item = Dict("root"=>root,"tip"=>git("rev-parse","main"),"dev"=>"dev")
+        @test isnothing(Ramure.check_publication_ci([item],Dict(root=>remote);
+            query=(args...)->error("unexpected contact")))
     end
 end
