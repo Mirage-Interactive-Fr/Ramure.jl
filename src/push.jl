@@ -129,8 +129,17 @@ end
 """Send exactly the reviewed Git refs, atomically per origin. Replan dev pushes after partial progress."""
 function push_group!(name,mode;expected,root=get(ENV,"RAMURE_WORKSPACE",pwd()),isolated=false)
     group = push_group(name,mode,root,isolated)
+    push_selected!(name,mode,root,group,expected;isolated,subset=false)
+end
+
+function push_selected!(name,mode,root,group,expected;isolated=false,subset=true)
+    paths = Set(first.(group))
+    function current_members()
+        members = push_group(name,mode,root,isolated)
+        subset ? filter(pair->first(pair) in paths,members) : members
+    end
     return with_locks(group) do
-        push_group(name,mode,root,isolated) == group || invalid("Group changed")
+        current_members() == group || invalid("Group changed")
         plan = push_plan(name,mode,root,group)
         expected == plan.pin || invalid("Push review changed")
         origins = Dict(group)
@@ -150,7 +159,7 @@ function push_group!(name,mode;expected,root=get(ENV,"RAMURE_WORKSPACE",pwd()),i
         end
         final = push_plan(name,mode,root,group)
         identity_refs(row) = (row.path,row.candidate,first.(row.updates))
-        unchanged = mode === :dev ? (push_group(name,mode,root,isolated) == group &&
+        unchanged = mode === :dev ? (current_members() == group &&
             identity_refs.(final.rows) == identity_refs.(plan.rows)) : final.pin == expected
         unchanged && all(row -> row.state === :sent, final.rows) ||
             invalid("Remote verification failed")
