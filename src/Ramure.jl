@@ -1,5 +1,5 @@
 """
-Read-only inspection and release planning for Julia projects backed by Git.
+Coordinated version control and release planning for Julia projects backed by Git.
 """
 module Ramure
 
@@ -8,6 +8,10 @@ import Pkg
 using SHA: sha256
 using FileWatching.Pidfile: mkpidlock
 export init_repo!
+export intent_plan, intent_summary, execute_intent!, intent_names, workspace_status
+export propagation_plan, propagate!, line_plan, apply_line!, work_target
+export patch_plan, publish_patch!, prepare_versions, apply_versions!
+export ci_report, retry_ci!, registration_plan, registration_status, ledger_list
 export qualification_status, qualify!
 export sync_status, fetch_updates!, sync_branch!
 export doctor, check_julia, julia_status, read_project, inspect_repo, plan_checkout, plan_release, next_version
@@ -46,6 +50,17 @@ include("release.jl")
 include("publication_ci.jl")
 include("matrix.jl")
 include("push.jl")
+include("daily.jl")
+include("offline.jl")
+include("lines.jl")
+include("propagation.jl")
+include("patch_release.jl")
+include("ledger.jl")
+include("version_preparation.jl")
+include("registration.jl")
+include("delivery.jl")
+include("intents.jl")
+include("interactive.jl")
 include("cli.jl")
 
 end

@@ -436,7 +436,7 @@ Pass a release_pin as expected to require the exact reviewed plan.
 No remote is modified.
 """
 function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mode=:registry, expected=nothing)
-    tag_mode in (:registry,:local,:product) || invalid("Unexpected tag mode")
+    tag_mode in (:registry,:local,:product,:configured) || invalid("Unexpected tag mode")
     members = feature_members(name,root)
     origins = Dict(members)
     plan = release_matrix(name; root)
@@ -451,7 +451,7 @@ function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mo
     mode(r) = publication_tag_mode(r,tag_mode)
     items = [Dict("root"=>r.root, "base"=>r.base, "tip"=>r.tip, "main"=>r.publication,
                   "dev"=>r.integration, "tag"=>"v$(r.proposed)", "tag_mode"=>string(mode(r)),
-                  "member_tags"=>tag_mode === :local ? member_tags(r) : String[])
+                  "member_tags"=>tag_mode in (:local,:configured) && mode(r) === :local ? member_tags(r) : String[])
              for r in plan if r.action != "none"]
     for item in items
         check_publication(item, origins[item["root"]], "")
@@ -478,7 +478,10 @@ function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mo
     end
 end
 
-publication_tag_mode(row,mode) = mode == :product ? (row.kind == :application ? :local : :registry) : mode
+function publication_tag_mode(row,mode)
+    mode === :configured && return configured_tag_mode(row)
+    mode === :product ? (row.kind === :application ? :local : :registry) : mode
+end
 
 # Rebuild the approved matrix from the original commits. A crash can occur
 # after update-ref but before the corresponding journal state is flushed.
@@ -492,7 +495,7 @@ function recovery_review(name, root, members, data)
     end
     rows = reviewed_matrix(name,root,Dict(),originals)
     release_check(rows)
-    modes = filter(m -> release_pin(name,rows;root,tag_mode=m) == data["pin"], (:product,:registry,:local))
+    modes = filter(m -> release_pin(name,rows;root,tag_mode=m) == data["pin"], (:product,:registry,:local,:configured))
     length(modes) == 1 || invalid("Publication review changed")
     mode = only(modes)
     selected = filter(r -> r.action != "none",rows)
@@ -502,7 +505,7 @@ function recovery_review(name, root, members, data)
         (item["root"],item["dev"],item["main"],item["tag"],item["tag_mode"]) ==
             (r.root,r.integration,r.publication,"v$(r.proposed)",string(publication_tag_mode(r,mode))) ||
             invalid("Publication entry changed")
-        get(item,"member_tags",String[]) == (mode === :local ? member_tags(r) : String[]) ||
+        get(item,"member_tags",String[]) == (mode in (:local,:configured) && publication_tag_mode(r,mode) === :local ? member_tags(r) : String[]) ||
             invalid("Workspace tags changed")
         candidate = item["candidate"]
         current = (headref(r.root,r.publication),headref(r.root,r.integration))

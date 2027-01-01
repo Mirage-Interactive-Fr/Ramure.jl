@@ -1404,3 +1404,37 @@ end
             query=(args...)->error("unexpected contact")))
     end
 end
+@testset "daily.jl" begin
+    include("daily.jl")
+end
+@testset "forge_ci.jl" begin
+    include("forge_ci.jl")
+end
+@testset "interactive.jl" begin
+    include("interactive.jl")
+end
+@testset "ledger.jl" begin
+    include("ledger.jl")
+end
+@testset "lines.jl" begin
+    include("lines.jl")
+end
+@testset "offline.jl" begin
+    include("offline.jl")
+end
+@testset "patch_release.jl" begin
+    include("patch_release.jl")
+end
+@testset "propagation.jl" begin
+    include("propagation.jl")
+end
+@testset "registration.jl" begin
+    include("registration.jl")
+end
+@testset "version_preparation.jl" begin
+    include("version_preparation.jl")
+end
+
+@testset "Intent delivery" begin
+    include("intent_delivery.jl")
+end

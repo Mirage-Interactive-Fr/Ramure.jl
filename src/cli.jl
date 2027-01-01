@@ -5,7 +5,7 @@ const CLI_VERSION = let project = joinpath(@__DIR__, "..", "Project.toml")
     VersionNumber(TOML.parsefile(project)["version"])
 end
 
-const USAGE = """
+const USAGE = INTENT_USAGE * "\n" * """
 ramure init [--local | --shared] [--dry-run | --expect PIN]
 ramure status [julia]
 ramure doctor
@@ -51,6 +51,8 @@ end
 function cli(args, io)
     if isempty(args) || args == ["--help"] || args == ["-h"]
         println(io, USAGE)
+    elseif is_intent_command(args)
+        return interactive_cli(args,io)
     elseif length(args) == 2 && first(args) in ("checkout","init") && last(args) in ("--help","-h")
         println(io,USAGE)
     elseif first(args) == "init"

@@ -248,10 +248,11 @@ function integration_review(name, members=feature_members(name); local_ahead=fal
     return (;rows,pin=integration_pin(name,group,rows))
 end
 
-function start_group(name, members, mode, validate; expected=nothing, local_ahead=false)
+function start_group(name, members, mode, validate; expected=nothing, local_ahead=false, reviewed_rows=nothing)
     local_ahead && isnothing(expected) && invalid("Local integration requires a review pin")
     group = collect(members)
     rows = prepare(name, group, mode;local_ahead)
+    isnothing(reviewed_rows) || reviewed_rows == rows || invalid("Checkout plan changed")
     pin = mode == "integrate" ? integration_pin(name,group,rows) : nothing
     isnothing(expected) || expected == pin || invalid("Integration plan changed")
     file = journal(first(group).first)
