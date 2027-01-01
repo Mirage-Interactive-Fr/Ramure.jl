@@ -26,8 +26,8 @@ ramure check [--ci]
 ramure plan test FEATURE [INSTANCE ...] [--committed] [--only MEMBER:INSTANCE ...]
 ramure test FEATURE [INSTANCE ...] [--committed] [--jobs N] [--threads N[,M]] [--timeout SECONDS] [--only MEMBER:INSTANCE ...] [--expect PIN]
 ramure plan checkout NAME PATH ORIGIN [PATH ORIGIN ...]
-ramure plan push integrate|publish NAME [--isolated]
-ramure push integrate|publish NAME [--isolated] --expect PIN
+ramure plan push dev|integrate|publish NAME [--isolated]
+ramure push dev|integrate|publish NAME [--isolated] --expect PIN
 ramure plan publish FEATURE
 ramure release set FEATURE PACKAGE CHANGE
 ramure release check FEATURE
@@ -230,7 +230,7 @@ function cli(args, io)
         length(args) == 4 || args[5] == "--isolated" || invalid(USAGE)
         review = push_review(args[4],Symbol(args[3]);isolated=length(args)==5)
         for row in review.rows
-            println(io,row.state," ",row.path," -> ",row.destination," ",join(first.(row.updates),", ")," -> ",row.candidate)
+            println(io,row.state," ",row.path," -> ",row.destination," ",join((ref * "@" * (isempty(old) ? "new" : old) for (ref,old) in row.updates),", ")," -> ",row.candidate)
         end
         println(io,"Push review ",review.pin)
     elseif length(args) in (5,6) && args[1] == "push" && args[end-1] == "--expect"

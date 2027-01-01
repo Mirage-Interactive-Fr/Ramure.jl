@@ -532,7 +532,7 @@ end
     end
 end
 
-@testset "Local integration binds both bases and excludes push" begin
+@testset "Local integration binds both bases and allows delayed push" begin
     mktempdir() do parent
         root = repo(parent,"Library")
         origin = root * ".git"
@@ -568,7 +568,9 @@ end
         @test Ramure.headref(origin,"dev") == upstream
         @test_throws ArgumentError resume!("next",group)
         @test resume!("next",group;expected=review.pin)["complete"]
-        @test_throws "Local-only" Ramure.push_plan("next",:integrate,root,group)
+        plan = push_review("next",:integrate;root)
+        @test only(push_group!("next",:integrate;root,expected=plan.pin).rows).state == :sent
+        @test Ramure.headref(origin,"dev") == Ramure.headref(root,"dev")
     end
 end
 
@@ -1296,5 +1298,35 @@ end
             @test Ramure.cli(["qualification","ci",dest],IOBuffer()) == 1
             @test_throws ArgumentError Ramure.qualification_members(root,Dict("workspace"=>Dict("projects"=>["../other"])))
         end
+    end
+end
+
+@testset "Deferred dev push after multiple commits and partial delivery" begin
+    mktempdir() do root
+        cfg = Dict("features"=>Dict("batch"=>Dict("members"=>["A","B"])), "repositories"=>Dict{String,Any}())
+        for name in ("A","B")
+            dir = repo(root,name)
+            remote = dir * ".git"
+            run(`git clone -q --bare $dir $remote`)
+            run(`git -C $dir remote set-url origin $remote`)
+            for msg in ("first","second")
+                run(`git -C $dir commit --allow-empty -qm $msg`)
+            end
+            cfg["repositories"][name] = Dict("path"=>dir,"origin"=>remote)
+        end
+        open(joinpath(root,"Project.toml"),"w") do io
+            Ramure.TOML.print(io,Dict("ramure"=>cfg))
+        end
+        review() = push_review("batch",:dev;root)
+        send(pin) = push_group!("batch",:dev;root,expected=pin)
+        plan = review()
+        @test all(r -> r.state == :pending,plan.rows)
+        a,b = getproperty.(plan.rows,:path)
+        run(`git -C $a push -q origin dev`)
+        @test_throws ArgumentError send(plan.pin)
+        partial = review()
+        @test getproperty.(partial.rows,:state) == [:sent,:pending]
+        @test all(r -> r.state == :sent,send(partial.pin).rows)
+        @test all(d -> Ramure.headref(d*".git","dev") == Ramure.headref(d,"dev"),(a,b))
     end
 end
