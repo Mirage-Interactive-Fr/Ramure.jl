@@ -2,27 +2,195 @@
 
 [![CI](https://github.com/Mirage-Interactive-Fr/Ramure.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/Mirage-Interactive-Fr/Ramure.jl/actions/workflows/CI.yml)
 
-Plan work across Julia packages in separate Git repositories. Ramure checks
-each repository's own integration branch and proposes a version for each
-deliverable. A game can ship a major release while a library ships a patch.
+**Work on one feature across several Julia repositories.** Ramure is a Git-based
+CLI and Julia library. It can prepare matching branches, test a group of
+packages and coordinate releases while each project keeps its own version.
 
-Version 0.1 ships read-only planning. Version 0.2
-adds explicit local checkout, integration and recovery. Only an explicit reviewed push updates origins.
-Integration and push plans query live refs. Ramure never stashes. A successful plan
-describes a point in time and must be revalidated before writing.
+[Quick start](#quick-start) · [Multiple repositories](#multiple-repositories) ·
+[Tests](#tests) · [Versions and releases](#versions-and-releases) ·
+[Reference](#reference)
 
-## Install
+## Quick start
 
-Use Julia 1.13 or later and Git 2.31 or later. Before registration in General,
-install from the public repository in the Julia package prompt.
+Requires Julia 1.13+ and Git 2.31+. In the Julia REPL, press `]` to enter
+package mode and install the CLI from General.
 
 ```text
-pkg> app add https://github.com/Mirage-Interactive-Fr/Ramure.jl
+pkg> app add Ramure
 ```
 
-With Julia's app directory on your PATH, type `ramure --help`. To try the
-checkout without installing a shim, run `julia --project=. -m Ramure --help`.
-For the library, use `Pkg.add(url="https://github.com/Mirage-Interactive-Fr/Ramure.jl")`.
+Put `~/.julia/bin` on your PATH if needed. In a terminal, open an existing
+Julia Git repository and try the following commands.
+
+```sh
+ramure --help
+ramure status
+ramure init --dry-run
+```
+
+The preview leaves the repository untouched. Pick one way to start.
+
+| Goal | Command | What changes |
+| --- | --- | --- |
+| Try Ramure privately | `ramure init --local` | A setting in the clone's Git configuration |
+| Share settings with contributors | `ramure init --shared` | A `[ramure]` table in the root `Project.toml` for you to review and commit |
+| Prefer shared settings when safe | `ramure init` | Falls back to local registration if needed |
+
+You can adopt Ramure midway through a project. Your branches, commits and
+tags remain ordinary Git objects. Keep using Git alongside Ramure or stop
+using Ramure at any time. No history conversion is required.
+
+For Julia scripts, install the library separately with `import Pkg; Pkg.add("Ramure")`.
+The CLI installation alone does not add a dependency to your project.
+
+## Multiple repositories
+
+Suppose a navigation change spans an application called Game and a library
+called Physics. You already have two clean Git clones, each with a local
+`dev` branch synchronized with `origin/dev`. Create or edit `Project.toml`
+in their parent directory. Replace the example URLs with the exact output
+of `git remote get-url origin` in each clone.
+
+```toml
+[ramure.repositories.Physics]
+path = "./Physics"
+origin = "https://example.org/studio/Physics.jl.git"
+
+[ramure.repositories.Game]
+path = "./Game"
+origin = "https://example.org/studio/Game.jl.git"
+
+[ramure.features.navigation]
+members = ["Game", "Physics"]
+
+[ramure.features.navigation.depends_on]
+Game = ["Physics"]
+```
+
+```sh
+ramure checkout navigation --dry-run
+ramure checkout navigation
+```
+
+Run the preview from the parent directory. If the proposed changes look
+right, run the second command to select or create `feature/navigation`
+in both clones, starting from each repository's own integration branch.
+
+Only listed members participate. `depends_on` orders Physics before Game.
+Julia's package manager still controls dependency resolution. Use a Julia
+workspace or an [isolated session](#isolated-sessions) when you need local
+package sources to resolve together.
+
+Commit your changes in each repository with Git. Then review the integration
+and run the candidate tests. Replace each placeholder with the digest from
+the immediately preceding plan.
+
+```sh
+ramure plan integrate navigation
+ramure integrate navigation --test --expect INTEGRATION_PIN
+ramure plan push integrate navigation
+ramure push integrate navigation --expect PUSH_PIN
+```
+
+Integration moves local branches. Only the last command sends commits to the remote.
+You can defer the push. Ramure never stashes your changes or forces a push.
+Git updates are atomic per repository, so a group can require recovery after
+an interruption. Run tests only on trusted code.
+
+## Tests
+
+From the same directory, preview the committed snapshots and run each
+package suite twice, once normally and once with bounds checking forced on.
+
+```sh
+ramure plan test navigation default bounds
+ramure test navigation default bounds --jobs 2 --threads 4
+```
+
+This allows two concurrent jobs with four Julia compute threads each.
+Start with `--jobs 1 --threads 1` on a small machine. The CLI reports
+missing suites as `no_suite`. Check the results for each member.
+
+For named thread budgets and performance experiments, see the
+[Prismatique examples](https://github.com/Mirage-Interactive-Fr/Prismatique.jl).
+
+## Versions and releases
+
+In each repository's own `Project.toml`, set `kind = "application"`
+under `[ramure]` for a standalone product. Libraries default to
+`kind = "package"`. A product milestone and a library fix can ship together.
+
+| Project | Change | Example |
+| --- | --- | --- |
+| Game | Application milestone | 1.8.2 → 2.0.0 |
+| Physics | Library bug fix | 1.4.1 → 1.4.2 |
+
+```sh
+ramure plan publish ./Physics fix ./Game 2.0.0
+```
+
+```julia
+using Ramure
+@assert next_version(v"0.4.2", :feature) == v"0.4.3"
+@assert next_version(v"1.4.2", :feature) == v"1.5.0"
+releases = plan_release(["./Physics" => :fix, "./Game" => "2.0.0"])
+```
+
+Use `fix`, `feature`, `breaking`, `patch`, `minor`, `major` or a custom
+three-part stable version. Features are compatible additions. Before 1.0,
+a package feature proposes a patch and an incompatible change a minor bump.
+Julia treats every 0.0.x as a separate compatibility boundary. Applications
+may request major versions independently of API changes.
+
+The planner assumes one deliverable per repository root and compares each
+proposal to its current project version and local v-prefixed version tags.
+It does not infer API compatibility or check published registry versions.
+
+For a group, use `ramure plan publish navigation` to review all members.
+Prepare version and compatibility changes in the repositories before
+integration. `ramure release check navigation` verifies the plan and prints
+a digest for each tag policy. Publishing locally, pushing to a forge and
+registering in General are separate operations.
+
+### Require CI before publication
+
+On GitHub, you can require a successful workflow and specific jobs on the
+exact integration commit. Projects without this setting need no CI client.
+
+<details>
+<summary>Configure required GitHub Actions jobs</summary>
+
+Add this table to the Project.toml of each package or application that needs
+a release gate. Use the exact job names displayed by GitHub Actions.
+
+```toml
+[ramure.ci]
+provider = "github"
+workflow = "CI.yml"
+required_jobs = ["Linux", "Windows", "macOS"]
+```
+
+Run the workflow on pushes to the integration branch (normally dev). Install
+the GitHub CLI on the publishing host and authenticate it for read access to
+Actions. After pushing dev, wait for the workflow to complete. Ramure checks
+the latest push run for that branch and exact commit. The workflow and every
+listed job must succeed. Missing, skipped or duplicate required jobs block
+publication. Re-run failed jobs and retry the same operation. Update the list
+when renaming jobs or changing the platform matrix.
+
+The policy comes from each integrated commit. Ramure checks the group before
+creating release refs, on resumption and before sending pending releases.
+The release commit has the same tree as the tested commit. This policy adds
+no CI requests to local work, integration, dev pushes or offline planning.
+Omit the table to disable the gate. Only github.com is supported here.
+Direct Git operations and external registry requests remain independent.
+
+</details>
+
+## Reference
+
+<details>
+<summary>Installation, existing clones and synchronization</summary>
 
 ### Standalone archives
 
@@ -37,9 +205,9 @@ each tag. To recover an interrupted upload, rerun the failed publish job
 while the original build artifacts are available (three days). Existing
 files must match. A complete release is verified and left untouched.
 
-## Start in an existing local repository
+### Start in an existing local repository
 
-Run `ramure init` from anywhere in a clone to add a minimal [ramure] section
+Run `ramure init` from anywhere in a clone to add a minimal `[ramure]` section
 to the root Project.toml. Review the unstaged change before committing.
 Existing settings are preserved. Preview with `ramure init --dry-run`.
 To apply only the action you reviewed, copy the identifier printed after
@@ -56,7 +224,7 @@ Use `--local` to leave the working tree untouched or `--shared` to require
 shared settings without fallback. Initialization needs no remote or commit.
 It never stages files, changes branches or installs dependencies.
 
-## Synchronize a tracked Git branch
+### Synchronize a tracked Git branch
 
 Run `ramure fetch` to refresh remote references, then `ramure plan sync`
 to compare the current branch with its cached upstream. Inspect the changes
@@ -65,38 +233,12 @@ Only clean fast-forwards are supported. Diverged branches need manual review.
 This operation synchronizes Git only. Run `ramure doctor` to inspect the new
 Julia metadata before instantiating the team manifest.
 
-## Check a qualification receipt
+</details>
 
-On a trusted CI runner, instantiate the locked environment in a clean checkout.
-Run `ramure qualify default ci/123 qualification.toml` to execute
-`test/runtests.jl` in a fresh Julia with `RAMURE_PROFILE=default`.
-The command runs project code with the runner's permissions. Use a disposable
-runner without publishing credentials. It writes a new catalogue only after
-the test entry returns successfully and the input files still match. Use
-a unique evidence identifier that points to retained CI logs. Review the
-embedded manifest before distributing the catalogue through a trusted channel.
-For a project with a test target or a test project, Ramure calls
-`Pkg.test(; allow_reresolve=false)` so Julia loads the declared test
-dependencies without relaxing the lock. Use the actual Editor profile
-(for example `dev`) when generating a catalogue for an application.
+<details>
+<summary>Inspect environments, manifests and branch settings</summary>
 
-Run `ramure qualification PROFILE CATALOGUE` against a trusted TOML catalogue.
-A zero exit status requires a passing record for the exact manifest bytes,
-Julia version, platform (Sys.MACHINE) and profile. The catalogue uses
-`schema = 1` and an array of `[[runs]]` containing `manifest_sha256`, `julia`,
-`platform`, `profile`, `passed` and an `evidence` identifier. Distribution
-records for Editor also carry the full manifest text in `manifest` and
-the project file digest in `project_sha256`.
-
-Trust in the publisher comes from the distribution channel. A receipt covers
-the dependency selection. Application code can still change after the test.
-Allowed local paths are `.` for the owning project and declared Julia
-workspace members inside its directory. Their names, UUIDs and versions
-must match the manifest. The receipt binds every member's Project.toml,
-including unnamed test environments, through `workspace_sha256`.
-External or linked member projects need separate qualification.
-
-## Inspect a project
+### Inspect a project
 
 Run these commands from a project root.
 
@@ -146,10 +288,14 @@ script = "scripts/play.jl"
 ```
 
 The suffix and prefixes describe branch roles for clients. Coordinated work always uses `feature/`.
-Paths must resolve to files inside the project. Without an explicit kind,
-the default is `package`, or `application` when an `[etendu]` table exists.
+Paths must resolve to files inside the project. Set the project kind explicitly to override automatic detection.
 
-## Plan a feature
+</details>
+
+<details>
+<summary>Plan a feature, integrate with Julia and recover interrupted work</summary>
+
+### Plan a feature
 
 Pass one path and expected origin URL per member. Update tracking refs yourself
 first and use credential-free URLs. Only listed repositories participate.
@@ -167,71 +313,9 @@ unexpected origins. A local feature must contain the current base. A feature
 known only on the remote, or with a different tracked tip, needs review.
 A missing local tracking ref does not prove a remote branch is absent.
 
-## Plan independent releases
-
-```sh
-ramure plan publish ./Physics fix ./Game 2.0.0
-```
-
-```julia
-using Ramure
-@assert next_version(v"0.4.2", :feature) == v"0.4.3"
-@assert next_version(v"1.4.2", :feature) == v"1.5.0"
-releases = plan_release(["./Physics" => :fix, "./Game" => "2.0.0"])
-```
-
-Use `fix`, `feature`, `breaking`, `patch`, `minor`, `major` or a custom
-three-part stable version. Features are compatible additions. Before 1.0,
-a package feature proposes a patch and an incompatible change a minor bump.
-Julia treats every 0.0.x as a separate compatibility boundary. Applications
-may request major versions independently of API changes.
-
-The planner assumes one deliverable per repository root and compares each
-proposal to its current project version and local v-prefixed version tags.
-It does not infer API compatibility or check published registry versions.
-
-## Contributing
-
-Run `julia --project=. -e 'using Pkg; Pkg.test()'` in a checkout. Tests use
-disposable local repositories and require no forge credentials. Start features
-from `dev`. Integrate by merge, qualify the exact tree on `main`, then
-register it. TagBot tags the registered commit. CI runs the project's own
-`ramure check --ci` alongside tests on Linux, macOS and Windows.
-
-Distributed under the [European Union Public Licence 1.2](LICENSE).
-
-## Coordinated work
-
 Declare a feature once in a trusted workspace Project.toml. The workspace may
 sit outside all source checkouts. Refer to it with `RAMURE_WORKSPACE` when
 launching from a different directory.
-
-```toml
-[ramure.repositories.Physics]
-path = "./Physics"
-origin = "https://example.org/studio/Physics.jl.git"
-
-[ramure.repositories.Game]
-path = "./Game"
-origin = "https://example.org/studio/Game.jl.git"
-
-[ramure.features.navigation]
-members = ["Game", "Physics"]
-
-[ramure.features.navigation.depends_on]
-Game = ["Physics"]
-```
-
-```sh
-ramure checkout navigation --dry-run
-ramure checkout navigation
-```
-
-The second command contacts each origin and changes the listed checkouts
-in dependency order. A project without a repository inventory defaults to
-its own checkout. Dependencies never extend the member list. A missing
-member, dependency cycle or dirty tree blocks the group. Run only on trusted
-repositories with trusted Git settings and hooks.
 
 After committing the work, use the library to inspect candidate commits and
 approve integration. Supply a function that tests the exact candidates and
@@ -264,7 +348,12 @@ Resume with the original group before starting overlapping work.
 After a hard crash inspect any remaining ramure.lock and its owner before
 manual recovery. No rollback or force update is attempted.
 
-## Script environments
+</details>
+
+<details>
+<summary>Run scripts with optional dependencies</summary>
+
+### Script environments
 
 Create a script with `ramure new script simulate`, then edit
 `scripts/simulate.jl` and run `ramure run simulate`. To enable an existing
@@ -306,7 +395,12 @@ Start Julia with that environment only after preparation succeeds. Keep the
 directory until the script exits and remove it on success, error or cancellation.
 Ramure refuses to reuse a populated directory.
 
-## Isolated sessions
+</details>
+
+### Isolated sessions
+
+<details>
+<summary>Work in separate Git worktrees and resolve Julia sources</summary>
 
 Use `ramure checkout navigation --isolated` to leave the usual directories in
 place. The session returns worktree paths under `~/.julia/dev/.ramure/`.
@@ -391,34 +485,98 @@ the local commit must descend from the remote commit. This operation never
 publishes the local commits. Synchronize the integration branch before
 integrating any feature.
 
-## Require CI before publication (optional)
+</details>
 
-Add this table to the Project.toml of each package or application that needs
-a release gate. Use the exact job names displayed by GitHub Actions.
+<details>
+<summary>Run test matrices, set timeouts and retry selected jobs</summary>
 
-```toml
-[ramure.ci]
-provider = "github"
-workflow = "CI.yml"
-required_jobs = ["Linux", "Windows", "macOS"]
+Review the package names and exact Git revisions before running trusted code.
+
+```sh
+ramure plan test navigation default bounds
+ramure test navigation default bounds --jobs 2
 ```
 
-Run the workflow on pushes to the integration branch (normally dev). Install
-the GitHub CLI on the publishing host and authenticate it for read access to
-Actions. After pushing dev, wait for the workflow to complete. Ramure checks
-the latest push run for that branch and exact commit. The workflow and every
-listed job must succeed. Missing, skipped or duplicate required jobs block
-publication. Re-run failed jobs and retry the same operation. Update the list
-when renaming jobs or changing the platform matrix.
+By default each job uses one Julia compute thread. Use `--threads 1,1`
+for suites that require a separate interactive pool, such as audio tests.
+The first number selects compute threads and the second selects interactive
+threads per job. Their sum cannot exceed 64. Two jobs with `--threads 1,1`
+can run four Julia threads concurrently. Pass the corresponding profile values to
+`run_battery` as shown in the Prismatique guide.
 
-The policy comes from each integrated commit. Ramure checks the group before
-creating release refs, on resumption and before sending pending releases.
-The release commit has the same tree as the tested commit. This policy adds
-no CI requests to local work, integration, dev pushes or offline planning.
-Omit the table to disable the gate. Only github.com is supported here.
-Direct Git operations and external registry requests remain independent.
+Use `--timeout 600` to limit each Julia test process group to ten minutes,
+including resolution
+and compilation. The default is unlimited. A nonzero limit requires GNU
+`timeout` or `gtimeout` and supports up to 86400 seconds. After five seconds
+of grace the timer forces termination. A timed-out instance fails and the
+remaining jobs continue. The CLI prints `running` before preparing each snapshot
+and reports the child process duration in milliseconds when it finishes.
+This duration excludes snapshot preparation. A running line alone does not
+confirm completion. Julia callers can pass `started` and `progress` callbacks
+to `run_battery` to distinguish starts from final results.
 
-## Release matrix
+To repeat selected cells, keep the same group, instances and local edit policy.
+For packages requiring preparation, set `build_before_test = ["Sample"]` or
+`copy_stacks = ["Sample"]` in the feature table. Both default to empty lists.
+Review the plan and pass its pin with `--expect` before building. Pkg.build
+runs in the test copy and may download dependencies or run arbitrary code.
+The stack option sets JULIA_COPY_STACKS to 1 on Unix and 0 on Windows.
+
+Use `ramure plan test navigation default bounds --only Sample:bounds` with a real
+member name, then `ramure test navigation default bounds --only Sample:bounds --expect PIN`.
+Repeat `--only` for additional cells. The pin covers the full workspace plan, including
+repositories outside the selection. Only selected results count toward this exit status.
+
+Each instance runs `Pkg.test` on a private checkout of the member commit with a private
+writable depot. The default instance uses Julia's automatic bounds checks.
+The bounds instance forces checks on. The Julia API returns results in
+dependency order. An absent test suite is shown as `no_suite`.
+An empty run, a failed test or a dirty member gives a nonzero exit status.
+Add `--committed` to both commands to explicitly exclude local edits.
+This runs trusted code with the caller's permissions. It does not sandbox tests.
+If a feature includes a Julia workspace member, include all its workspace peers.
+Ramure checks out each reviewed commit, resolves the temporary workspace and
+verifies the package paths before testing. Other members use their own project. Paths
+outside a snapshot require a separate workspace resolution.
+
+</details>
+
+<details>
+<summary>Verify a qualification receipt</summary>
+
+On a trusted CI runner, instantiate the locked environment in a clean checkout.
+Run `ramure qualify default ci/123 qualification.toml` to execute
+`test/runtests.jl` in a fresh Julia with `RAMURE_PROFILE=default`.
+The command runs project code with the runner's permissions. Use a disposable
+runner without publishing credentials. It writes a new catalogue only after
+the test entry returns successfully and the input files still match. Use
+a unique evidence identifier that points to retained CI logs. Review the
+embedded manifest before distributing the catalogue through a trusted channel.
+For a project with a test target or a test project, Ramure calls
+`Pkg.test(; allow_reresolve=false)` so Julia loads the declared test
+dependencies without relaxing the lock. Use the actual run profile
+(for example `dev`) when generating a catalogue for an application.
+
+Run `ramure qualification PROFILE CATALOGUE` against a trusted TOML catalogue.
+A zero exit status requires a passing record for the exact manifest bytes,
+Julia version, platform (Sys.MACHINE) and profile. The catalogue uses
+`schema = 1` and an array of `[[runs]]` containing `manifest_sha256`, `julia`,
+`platform`, `profile`, `passed` and an `evidence` identifier. Distribution
+records also carry the full manifest text in `manifest` and
+the project file digest in `project_sha256`.
+
+Trust in the publisher comes from the distribution channel. A receipt covers
+the dependency selection. Application code can still change after the test.
+Allowed local paths are `.` for the owning project and declared Julia
+workspace members inside its directory. Their names, UUIDs and versions
+must match the manifest. The receipt binds every member's Project.toml,
+including unnamed test environments, through `workspace_sha256`.
+External or linked member projects need separate qualification.
+
+</details>
+
+<details>
+<summary>Plan versions, integrate, push later, publish tags and resume</summary>
 
 Ramure accepts workspace-based release plans. Choices
 use package names. They are stored locally under Git metadata and can be
@@ -589,7 +747,10 @@ the reviewed versions and dependency order, rejects changed choices or tags,
 then checks the qualified commits and origins before advancing remaining refs.
 Each repository is updated separately, so a partially applied group is possible.
 
-## Generate a Julia package
+</details>
+
+<details>
+<summary>Generate packages with PkgTemplates</summary>
 
 Load PkgTemplates alongside Ramure in your tooling environment. Neither tool
 becomes a dependency of the package you generate.
@@ -612,58 +773,10 @@ Choose a stable project version and match the plugin's `publication` to Git's
 branch. With Git disabled, only project metadata is generated. A separate
 test project keeps its native Pkg.test workflow.
 
-## Test a declared feature
+</details>
 
-Review the package names and exact Git revisions before running trusted code.
-
-```sh
-ramure plan test qualification default bounds
-ramure test qualification default bounds --jobs 2
-```
-
-By default each job uses one Julia compute thread. Use `--threads 1,1`
-for suites that require a separate interactive pool, such as audio tests.
-The first number selects compute threads and the second selects interactive
-threads per job. Their sum cannot exceed 64. Two jobs with `--threads 1,1`
-can run four Julia threads concurrently. In Editor the corresponding
-Prismatique profile fields are `workers`, `threads` and `interactive_threads`.
-
-Use `--timeout 600` or the profile field `test_timeout_seconds = 600` to
-limit each Julia test process group to ten minutes, including resolution
-and compilation. The default is unlimited. A nonzero limit requires GNU
-`timeout` or `gtimeout` and supports up to 86400 seconds. After five seconds
-of grace the timer forces termination. A timed-out instance fails and the
-remaining jobs continue. The CLI prints `running` before preparing each snapshot
-and reports the child process duration in milliseconds when it finishes.
-This duration excludes snapshot preparation. A running line alone does not
-confirm completion. Julia callers can pass `started` and `progress` callbacks
-to `run_battery` to distinguish starts from final results.
-
-To repeat selected cells, keep the same group, instances and local edit policy.
-For packages requiring preparation, set `build_before_test = ["Sample"]` or
-`copy_stacks = ["Sample"]` in the feature table. Both default to empty lists.
-Review the plan and pass its pin with `--expect` before building. Pkg.build
-runs in the test copy and may download dependencies or run arbitrary code.
-The stack option sets JULIA_COPY_STACKS to 1 on Unix and 0 on Windows.
-
-Use `ramure plan test qualification default bounds --only Sample:bounds` with a real
-member name, then `ramure test qualification default bounds --only Sample:bounds --expect PIN`.
-Repeat `--only` for additional cells. The pin covers the full workspace plan, including
-repositories outside the selection. Only selected results count toward this exit status.
-
-Each instance runs `Pkg.test` on a private checkout of the member commit with a private
-writable depot. The default instance uses Julia's automatic bounds checks.
-The bounds instance forces checks on. The Julia API returns results in
-dependency order. An absent test suite is shown as `no_suite`.
-An empty run, a failed test or a dirty member gives a nonzero exit status.
-Add `--committed` to both commands to explicitly exclude local edits.
-This runs trusted code with the caller's permissions. It does not sandbox tests.
-If a feature includes a Julia workspace member, include all its workspace peers.
-Ramure checks out each reviewed commit, resolves the temporary workspace and
-verifies the package paths before testing. Other members use their own project. Paths
-outside a snapshot require a separate workspace resolution.
-
-## Browse shared documentation
+<details>
+<summary>Browse shared documentation</summary>
 
 Declare a repository named `Documentation` under `[ramure.repositories]`
 and include it in `[ramure.features.documentation].members`. Run `ramure docs`
@@ -671,3 +784,15 @@ to list the committed Markdown pages under its `docs/src` directory and the
 exact revision. Use `ramure docs docs/src/index.md` to print a page.
 The reader checks the configured origin, reads regular Git blobs only and
 never evaluates Documenter code, triggers deployment or includes local edits.
+
+</details>
+
+## Contributing
+
+Run `julia --project=. -e 'using Pkg; Pkg.test()'` in a checkout. Tests use
+disposable local repositories and require no forge credentials. Start features
+from `dev`. Integrate by merge, qualify the exact tree on `main`, then
+register it. TagBot tags the registered commit. CI runs the project's own
+`ramure check --ci` alongside tests on Linux, macOS and Windows.
+
+Distributed under the [European Union Public Licence 1.2](LICENSE).
