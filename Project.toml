@@ -1,7 +1,7 @@
 name = "Ramure"
 uuid = "e8cb6aec-a336-4130-b1c1-0ccb6e5dfabd"
 authors = ["Mirage Interactive contributors"]
-version = "0.2.10"
+version = "0.2.11"
 license = "EUPL-1.2"
 
 [deps]
