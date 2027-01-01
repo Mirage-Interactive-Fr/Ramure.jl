@@ -33,6 +33,18 @@ kind = "package"
 integration_line = "dev"
 publication_line = "main"
 
+[ramure.ci]
+provider = "github"
+workflow = "CI.yml"
+required_jobs = [
+    "Julia 1.13 on ubuntu-latest",
+    "Julia 1.13 on windows-latest",
+    "Julia 1.13 on macos-latest",
+    "Julia 1.14.0-rc1 on ubuntu-latest",
+    "Julia 1.14.0-rc1 on windows-latest",
+    "Julia 1.14.0-rc1 on macos-latest",
+]
+
 [ramure.targets.test]
 script = "test/runtests.jl"
 extras = ["Test"]

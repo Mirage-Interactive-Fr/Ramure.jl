@@ -134,6 +134,11 @@ function push_group!(name,mode;expected,root=get(ENV,"RAMURE_WORKSPACE",pwd()),i
         plan = push_plan(name,mode,root,group)
         expected == plan.pin || invalid("Push review changed")
         origins = Dict(group)
+        if mode === :publish
+            pending = Set(row.path for row in plan.rows if row.state === :pending)
+            items = operation_status(first(group).first)["rows"]
+            check_publication_ci(filter(r -> r["root"] in pending, items), origins)
+        end
         for row in plan.rows
             path = row.path
             state() = push_state(path,origins[path],row.updates,row.candidate,row.release_tags)

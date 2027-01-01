@@ -466,6 +466,7 @@ function publish!(name; validate, root=get(ENV,"RAMURE_WORKSPACE",pwd()), tag_mo
             r["candidate"] = git(r["root"], "commit-tree", r["tip"] * "^{tree}",
                                  parents..., "-m", "Release " * r["tag"])
         end
+        check_publication_ci(items, origins)
         validate(deepcopy(items)) === true || invalid("Publication qualification failed")
         return mkpidlock(release_file(root,name) * ".lock"; wait=false) do
             recheck()
@@ -536,6 +537,7 @@ function resume_publication!(name; root=get(ENV,"RAMURE_WORKSPACE",pwd()), expec
         data["complete"] && return data
         return mkpidlock(release_file(root,name) * ".lock"; wait=false) do
             recovery_review(name,root,members,data)
+            check_publication_ci(data["rows"], Dict(members))
             apply_publication(data,file,members)
         end
     end
