@@ -619,8 +619,9 @@ function registration_registry_path(path)
     return path
 end
 
-function github_registry_version(query,plan)
-    text = query("repos/JuliaRegistries/General/contents/Registry.toml";raw=true,allow_missing=true)
+function github_registry_version(query,plan;ref=nothing)
+    suffix = isnothing(ref) ? "" : "?ref=" * registration_oid(ref)
+    text = query("repos/JuliaRegistries/General/contents/Registry.toml" * suffix;raw=true,allow_missing=true)
     isnothing(text) && invalid("General Registry.toml is unavailable")
     root = TOML.parse(text)
     haskey(root,"packages") || invalid("General Registry.toml is incomplete")
@@ -639,8 +640,8 @@ function github_registry_version(query,plan)
     id,row = only(matches)
     path = registration_registry_path(field(row,"path",""))
     base = "repos/JuliaRegistries/General/contents/$path"
-    package_text = query(base * "/Package.toml";raw=true,allow_missing=true)
-    versions_text = query(base * "/Versions.toml";raw=true,allow_missing=true)
+    package_text = query(base * "/Package.toml" * suffix;raw=true,allow_missing=true)
+    versions_text = query(base * "/Versions.toml" * suffix;raw=true,allow_missing=true)
     if isnothing(package_text) || isnothing(versions_text)
         invalid("General package metadata is incomplete")
     end
@@ -683,7 +684,7 @@ function github_registration_requests(query,plan,urls,linked)
          ((.title + .body) | contains("$(plan.version)")),
          ((.title + .body) | contains("$(plan.uuid)")),
          ((.title + .body) | contains("$(plan.commit)")),
-         ((.title + .body) | contains("$(plan.tree)"))] | @tsv
+         ((.title + .body) | contains("$(plan.tree)")), .head.sha] | @tsv
         """
         text = query("repos/JuliaRegistries/General/pulls/$(m.captures[1])",program;allow_missing=true)
         if isnothing(text)
@@ -691,11 +692,20 @@ function github_registration_requests(query,plan,urls,linked)
             continue
         end
         fields = split(strip(text),'\t';keepempty=true)
-        length(fields) == 8 && all(x -> x in ("true","false"),fields[4:8]) ||
+        length(fields) == 9 && all(x -> x in ("true","false"),fields[4:8]) ||
             invalid("Unexpected General pull request response")
         state,merged,actual = fields[1:3]
         actual == url || invalid("General pull request URL changed")
         name_ok,version_ok,uuid_ok,commit_ok,tree_ok = map(x -> x == "true",fields[4:8])
+        # Registrator names the package commit but normally omits UUID and tree.
+        # Read both from the same immutable PR revision, never from a moving branch.
+        if name_ok && version_ok && commit_ok
+            snapshot = github_registry_version(query,plan;ref=String(fields[9]))
+            expected = (;name=plan.name,uuid=plan.uuid,version=plan.version,tree=plan.tree)
+            isempty(snapshot.problems) && snapshot.registry == expected ||
+                invalid("General pull request files differ from the approved release")
+            uuid_ok = tree_ok = true
+        end
         if name_ok && version_ok && uuid_ok && commit_ok && tree_ok
             request_state = if merged == "true"
                 :merged
