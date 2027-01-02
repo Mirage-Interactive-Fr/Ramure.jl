@@ -385,7 +385,15 @@ end
         comment_url = "https://github.com/Team/Package/commit/$(plan.commit)#commitcomment-1"
         registered_tree = Ref{Union{Nothing,String}}(plan.tree)
         pr_state = Ref(:none)
+        pr_tree = Ref(plan.tree)
         function query(endpoint,program=nothing,fields...;allow_missing=false,paginate=false,method="GET",raw=false)
+            revision = "?ref=" * repeat("b",40)
+            if endswith(endpoint,revision)
+                endpoint = chop(endpoint;tail=length(revision))
+                if endswith(endpoint,"/Versions.toml")
+                    return "[\"$(plan.version)\"]\ngit-tree-sha1 = \"$(pr_tree[])\"\n"
+                end
+            end
             if endpoint == "repos/Team/Package/commits/$(plan.commit)"
                 return "$(plan.commit)\t$(plan.tree)\n"
             elseif occursin("/git/matching-refs/tags/",endpoint)
@@ -416,7 +424,7 @@ end
             elseif endpoint == "repos/JuliaRegistries/General/pulls/42"
                 state = pr_state[] === :merged ? "closed" : pr_state[] === :closed ? "closed" : "open"
                 merged = pr_state[] === :merged ? "true" : "false"
-                return join([state,merged,pr_url,"true","true","true","true","true"],'\t') * "\n"
+                return join([state,merged,pr_url,"true","true","false","true","false",repeat("b",40)],'\t') * "\n"
             end
             error("Unexpected mocked GitHub endpoint: " * endpoint)
         end
@@ -432,6 +440,9 @@ end
         status = Ramure.classify_registration(plan,observation)
         @test status.state === :pending && status.url == pr_url == status.pr_url
         @test status.comment_url == comment_url && length(observation.requests) == 1
+        pr_tree[] = repeat("e",40)
+        @test_throws "files differ" Ramure.github_registration_observe(plan,plan.origin;query)
+        pr_tree[] = plan.tree
         pr_state[] = :merged
         observation = Ramure.github_registration_observe(plan,plan.origin;query)
         @test Ramure.classify_registration(plan,observation).state === :uncertain

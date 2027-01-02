@@ -406,7 +406,7 @@ function offline_check_row(row, root, mode, name)
 end
 
 function offline_git_command(root, args...)
-    return Cmd(vcat(String["git", "--no-optional-locks", "--no-replace-objects",
+    return git_command(vcat(String["--no-optional-locks", "--no-replace-objects",
                            "-c", "core.fsmonitor=false", "-C", root], String[args...]))
 end
 
