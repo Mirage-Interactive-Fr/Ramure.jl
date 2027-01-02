@@ -194,7 +194,7 @@ function apply_record(r, action, mode)
         after.branch == branch && after.head == tip && !after.dirty || invalid("Checkout changed")
     else
         candidate = r["candidate"]
-        cmd = `git -C $root update-ref --no-deref --stdin -m "Ramure integration"`
+        cmd = `$(git_cmd()) -C $root update-ref --no-deref --stdin -m "Ramure integration"`
         input = "verify refs/heads/$branch $tip\nupdate refs/heads/$dev $candidate $base\n"
         run(pipeline(cmd; stdin=IOBuffer(input)))
     end
@@ -395,7 +395,7 @@ function test_candidates(rows)
             # The clone owns all of its refs and its own index. Shared local
             # objects are read through alternates, never through writable links.
             root = row["root"]
-            run(`git clone --quiet --shared --no-checkout -- $root $path`)
+            run(`$(git_cmd()) clone --quiet --shared --no-checkout -- $root $path`)
             git(path, "switch", "--quiet", "--detach", row["candidate"])
             inspect_repo(path).head == row["candidate"] || invalid("Unexpected candidate")
             push!(paths, path)

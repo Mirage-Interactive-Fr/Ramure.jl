@@ -139,7 +139,7 @@ function _patch_snapshot_history(tags, excluded, alias_oid, alias_commit)
 end
 
 function _patch_ancestor(root, ancestor, descendant)
-    cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root merge-base --is-ancestor $ancestor $descendant`
+    cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root merge-base --is-ancestor $ancestor $descendant`
     return success(pipeline(cmd;stdout=devnull,stderr=devnull))
 end
 
@@ -346,10 +346,15 @@ function patch_plan(root, family; local_only=false)
     if !local_only
         remote = _patch_remote_refs(root,origin,normalized,branch,dev,main)
         branchref = "refs/heads/"*branch
-        haskey(remote.refs,branchref) || invalid("Missing remote maintenance branch $branch")
-        remote_base = remote.refs[branchref]
-        _patch_require_ancestor(root,base,remote_base,"Previous patch is not an ancestor of the remote branch")
-        _patch_require_ancestor(root,remote_base,tip,"Remote maintenance branch diverged from the candidate")
+        remote_base = get(remote.refs,branchref,"")
+        if isempty(remote_base)
+            base == functional_base || invalid("Missing previously published maintenance branch $branch")
+            isempty(git(root,"for-each-ref","--format=%(objectname)","refs/remotes/origin/$branch")) ||
+                invalid("Previously tracked maintenance branch disappeared")
+        else
+            _patch_require_ancestor(root,base,remote_base,"Previous patch is not an ancestor of the remote branch")
+            _patch_require_ancestor(root,remote_base,tip,"Remote maintenance branch diverged from the candidate")
+        end
         remote_dev = get(remote.refs,"refs/heads/"*dev,"")
         remote_main = get(remote.refs,"refs/heads/"*main,"")
         remote_row = get(remote.tags,tag,nothing)
@@ -421,7 +426,7 @@ function _patch_validate_plan(plan)
         isempty(plan.remote_base) && isempty(plan.remote_dev) && isempty(plan.remote_main) &&
             isempty(plan.remote_tag) && isempty(plan.remote_history) || invalid("Local plan has remote state")
     else
-        occursin(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$",plan.remote_base) &&
+        ((isempty(plan.remote_base) && plan.base == plan.functional_base) || occursin(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$",plan.remote_base)) &&
             occursin(r"^[0-9a-f]{64}$",plan.remote_history) || invalid("Invalid remote patch state")
     end
     return true
@@ -556,7 +561,7 @@ function _patch_create_tag(plan, present)
     else
         commands *= "update refs/tags/$(plan.tag) $(plan.tip) $zero\n"
     end
-    cmd = `git -C $(plan.root) update-ref --no-deref --stdin -m "Ramure patch $(plan.tag)"`
+    cmd = `$(git_cmd()) -C $(plan.root) update-ref --no-deref --stdin -m "Ramure patch $(plan.tag)"`
     run(pipeline(cmd;stdin=IOBuffer(commands)))
     git(plan.root,"rev-parse","--verify","refs/tags/$(plan.tag)") == plan.tip ||
         invalid("Patch tag verification failed")
@@ -625,7 +630,7 @@ function publish_patch!(plan::NamedTuple; validate)
             data["state"] = "ci"
             write_journal(file,data)
             spec = plan.tip*":refs/heads/"*plan.branch
-            cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root push --no-follow-tags --recurse-submodules=no --porcelain origin $spec`
+            cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root push --no-follow-tags --recurse-submodules=no --porcelain origin $spec`
             success(pipeline(cmd;stdout=devnull,stderr=devnull)) ||
                 invalid("Patch candidate push failed at $(destination_label(plan.origin)). Review remote refs before retrying.")
             remote_state = _patch_check_remote(plan,data)
@@ -659,7 +664,7 @@ function publish_patch!(plan::NamedTuple; validate)
         end
         if remote_state !== :sent
             specs = [plan.tip*":refs/heads/"*plan.branch,plan.tip*":refs/tags/"*plan.tag]
-            cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root push --atomic --no-follow-tags --recurse-submodules=no --porcelain origin $specs`
+            cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root push --atomic --no-follow-tags --recurse-submodules=no --porcelain origin $specs`
             success(pipeline(cmd;stdout=devnull,stderr=devnull)) ||
                 invalid("Patch push failed at $(destination_label(plan.origin)). Review remote refs before retrying.")
         end

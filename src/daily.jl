@@ -146,7 +146,7 @@ end
 
 function daily_toplevel(path)
     io = IOBuffer()
-    cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $path rev-parse --show-toplevel`
+    cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $path rev-parse --show-toplevel`
     success(pipeline(cmd; stdout=io, stderr=devnull)) || invalid("Not a Git repository: $path")
     return realpath(chomp(String(take!(io))))
 end
@@ -160,7 +160,7 @@ end
 # ref does not exist locally. Never fetches or refreshes tracking refs.
 function daily_verify(root, ref)
     io = IOBuffer()
-    cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root rev-parse --verify $ref`
+    cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root rev-parse --verify $ref`
     success(pipeline(cmd; stdout=io, stderr=devnull)) || return ""
     return chomp(String(take!(io)))
 end
@@ -170,7 +170,7 @@ daily_head(root) = daily_verify(root, "HEAD")
 # The diff base for the index: HEAD, or the empty tree on an unborn branch.
 function daily_base(root, head)
     isempty(head) || return head
-    cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root hash-object -t tree --stdin`
+    cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root hash-object -t tree --stdin`
     return chomp(read(pipeline(cmd; stdin=devnull), String))
 end
 
@@ -308,7 +308,7 @@ function daily_receipt_skip(row, pin)
     commit = get(data, "commit", "")
     commit isa String && occursin(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", commit) ||
         invalid("Invalid commit receipt at $file")
-    cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $(row.path) merge-base --is-ancestor $commit HEAD`
+    cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $(row.path) merge-base --is-ancestor $commit HEAD`
     success(cmd) || invalid("Commit receipt does not match HEAD at $(row.path)")
     return commit
 end
@@ -353,7 +353,7 @@ function daily_commit_row(row, entries, message, pin)
     paths, current = daily_index_entries(path, daily_base(path, head))
     current == entries || invalid("Index changed at $path. Review the commit plan again.")
     daily_check_partial(path, paths)
-    run(`git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $path commit -q -m $message`)
+    run(`$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $path commit -q -m $message`)
     created = daily_head(path)
     (!isempty(created) && created != head) || invalid("Commit did not advance HEAD at $path")
     git(path, "show", "-s", "--format=%P", created) == head ||

@@ -394,7 +394,7 @@ function apply_publication(data, file, members)
             for tag in publication_tags(row)
                 commands *= row["tag_mode"] == "local" ? "create refs/tags/$tag $next\n" : "verify refs/tags/$tag " * repeat("0", length(next)) * "\n"
             end
-            run(pipeline(`git -C $root update-ref --no-deref --stdin -m "Ramure release"`; stdin=IOBuffer(commands)))
+            run(pipeline(`$(git_cmd()) -C $root update-ref --no-deref --stdin -m "Ramure release"`; stdin=IOBuffer(commands)))
         end
         row["state"] = "done"
         write_journal(file, data)
