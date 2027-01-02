@@ -6,7 +6,35 @@
 keeps its own branches, commits, tags and version. Adopt it midway through
 a project or return to ordinary Git at any time.
 
-**Visual guides** · [Daily commands](docs/daily-work.svg) · [Branches and hotfixes](docs/branches-and-hotfixes.svg) · [Coordinated releases](docs/coordinated-releases.svg)
+**Visual guides** · [Daily commands](docs/daily-work.svg) · [Branches and hotfixes](docs/branches-and-hotfixes.svg) · [Coordinated releases](docs/coordinated-releases.svg) · [Ramure × Prismatique](docs/code-and-configuration.svg)
+
+<details>
+<summary>Daily commands</summary>
+
+![Daily commands](docs/daily-work.svg)
+
+</details>
+
+<details>
+<summary>Branches and hotfixes</summary>
+
+![Branches and hotfixes](docs/branches-and-hotfixes.svg)
+
+</details>
+
+<details>
+<summary>Coordinated releases</summary>
+
+![Coordinated releases](docs/coordinated-releases.svg)
+
+</details>
+
+<details>
+<summary>Ramure × Prismatique</summary>
+
+![Ramure × Prismatique](docs/code-and-configuration.svg)
+
+</details>
 
 [Quick start](#quick-start) · [Upgrading](#upgrading-from-0211-to-030) ·
 [Multiple repositories](#multiple-repositories) ·
