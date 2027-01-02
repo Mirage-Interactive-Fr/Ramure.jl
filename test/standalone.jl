@@ -12,7 +12,7 @@ mktempdir() do root
     function command(args...)
         buffer = IOBuffer()
         cmd = addenv(Cmd(`$cli $args`;dir=project),env)
-        success(pipeline(cmd;stdout=buffer)) || error("Standalone command failed: ",first(args))
+        success(pipeline(cmd;stdout=buffer,stderr=stderr)) || error("Standalone command failed: ",first(args))
         String(take!(buffer))
     end
     function approve(args...)
