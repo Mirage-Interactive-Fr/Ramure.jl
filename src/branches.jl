@@ -10,7 +10,7 @@ const BRANCHES_SCHEMA = 1
 # Resolve a full ref name to its object id, or "" when the ref does not exist.
 function branches_oid(root, ref)
     try
-        return git(root, "rev-parse", "--verify", ref)
+        return git(root, "rev-parse", "--verify", "--quiet", ref)
     catch err
         err isa ProcessFailedException || rethrow()
         return ""

@@ -55,7 +55,7 @@ end
 
 function _remotes_oid(root, ref)
     try
-        return git(root, "rev-parse", "--verify", ref)
+        return git(root, "rev-parse", "--verify", "--quiet", ref)
     catch err
         err isa ProcessFailedException || rethrow()
         return ""

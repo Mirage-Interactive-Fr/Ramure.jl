@@ -5,6 +5,19 @@ module Ramure
 
 using TOML
 import Pkg
+# This submodule initializes before the artifact wrappers imported by Git.
+# JuliaC installs artifacts under share/julia, which an explicit user depot
+# can otherwise hide. Never change the caller’s environment or a Julia REPL.
+module BundledDepot
+function __init__()
+    binary = Sys.iswindows() ? "ramure.exe" : "ramure"
+    isfile(joinpath(Sys.BINDIR,binary)) || return
+    depot = normpath(Sys.BINDIR,"..","share","julia")
+    isdir(joinpath(depot,"artifacts")) || return
+    depot in DEPOT_PATH || push!(DEPOT_PATH,depot)
+end
+end
+
 import Git
 using SHA: sha256
 using FileWatching.Pidfile: mkpidlock

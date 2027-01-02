@@ -9,7 +9,12 @@ mktempdir() do root
     env = Dict("PATH"=>"","HOME"=>home,"USERPROFILE"=>home,"XDG_CONFIG_HOME"=>home,
                "GIT_CONFIG_NOSYSTEM"=>"1","GIT_CONFIG_GLOBAL"=>joinpath(home,".gitconfig"),
                "JULIA_DEPOT_PATH"=>joinpath(home,"depot"))
-    command(args...) = read(addenv(Cmd(`$cli $args`;dir=project),env),String)
+    function command(args...)
+        buffer = IOBuffer()
+        cmd = addenv(Cmd(`$cli $args`;dir=project),env)
+        success(pipeline(cmd;stdout=buffer)) || error("Standalone command failed: ",first(args))
+        String(take!(buffer))
+    end
     function approve(args...)
         preview = command(args...,"--dry-run","--json")
         pin = match(r"\"pin\"\s*:\s*\"([a-f0-9]{64})\"",preview)

@@ -15,7 +15,7 @@ const LINE_METADATA_PREFIX = "refs/ramure/line/"
 # Resolve a full ref name to its object id, or "" when the ref does not exist.
 function line_oid(root, ref)
     try
-        return git(root, "rev-parse", "--verify", ref)
+        return git(root, "rev-parse", "--verify", "--quiet", ref)
     catch err
         err isa ProcessFailedException || rethrow()
         return ""
@@ -54,7 +54,7 @@ end
 
 function line_tag_commit(root, tag)
     try
-        return git(root, "rev-parse", "--verify", "refs/tags/" * tag * "^{commit}")
+        return git(root, "rev-parse", "--verify", "--quiet", "refs/tags/" * tag * "^{commit}")
     catch err
         err isa ProcessFailedException || rethrow()
         invalid("Tag $tag does not point to a commit")

@@ -350,7 +350,7 @@ end
 
 function _vp_optional_ref(root, ref)
     try
-        return git(root, "rev-parse", "--verify", ref)
+        return git(root, "rev-parse", "--verify", "--quiet", ref)
     catch err
         err isa ProcessFailedException || rethrow()
         return nothing
