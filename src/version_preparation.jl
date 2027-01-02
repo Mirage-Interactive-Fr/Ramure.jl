@@ -344,7 +344,7 @@ function _vp_kind(data, file, default)
 end
 
 function _vp_git_raw(root, args...)
-    cmd = Cmd(vcat(String["git", "--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", root], String[args...]))
+    cmd = git_command(vcat(String["--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", root], String[args...]))
     return read(cmd, String)
 end
 

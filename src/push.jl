@@ -153,7 +153,7 @@ function push_selected!(name,mode,root,group,expected;isolated=false,subset=true
             state() = push_state(path,origins[path],row.updates,row.candidate,row.release_tags)
             state() === :sent && continue
             specs = [row.candidate * ":" * first(u) for u in row.updates]
-            cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $path push --atomic --no-follow-tags --recurse-submodules=no --porcelain origin $specs`
+            cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $path push --atomic --no-follow-tags --recurse-submodules=no --porcelain origin $specs`
             success(pipeline(cmd;stdout=devnull,stderr=devnull)) || invalid("Push failed at $path. Review remote refs before retrying.")
             state() === :sent || invalid("Unconfirmed push at $path")
         end

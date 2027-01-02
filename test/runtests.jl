@@ -1438,3 +1438,23 @@ end
 @testset "Intent delivery" begin
     include("intent_delivery.jl")
 end
+
+@testset "bootstrap" begin
+    include("bootstrap.jl")
+end
+
+@testset "branches" begin
+    include("branches.jl")
+end
+
+@testset "indexops" begin
+    include("indexops.jl")
+end
+
+@testset "remotes" begin
+    include("remotes.jl")
+end
+
+@testset "backend" begin
+    include("backend.jl")
+end

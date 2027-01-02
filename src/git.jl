@@ -1,6 +1,6 @@
 # Use full ref names and read-only Git plumbing. Never refresh the tracking refs.
 function git(root, args...)
-    cmd = Cmd(vcat(String["git", "--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", root], String[args...]))
+    cmd = git_command(vcat(String["--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "-C", root], String[args...]))
     return chomp(read(cmd, String)) |> String
 end
 

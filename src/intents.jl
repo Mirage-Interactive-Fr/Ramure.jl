@@ -27,7 +27,7 @@ function intent_record(req,group,kind,payload,sourcepin,rows,steps;external=fals
     members = Pair{String,String}[group...]
     allunique(first.(members)) || invalid("Duplicate intent member")
     digest = intent_digest("ramure-intent",INTENT_SCHEMA,kind,req.action,req.root,req.name,
-        req.message,req.family,req.targets,req.offline,req.local_only,req.tag_mode,
+        req.arguments,req.message,req.family,req.targets,req.offline,req.local_only,req.tag_mode,
         sort!(collect(req.choices);by=first),publication_members(members),sourcepin,steps,external,
         [sort!(collect(row);by=first) for row in public_rows])
     return (;schema=INTENT_SCHEMA,req.action,req.name,req.root,pin=digest,rows=public_rows,
@@ -166,14 +166,21 @@ end
 
 """Review an action without moving refs. Use the same function for CLI and GUI approvals."""
 function intent_plan(action::Symbol;root=get(ENV,"RAMURE_WORKSPACE",pwd()),name="",message="",family="",
-        targets=String[],offline=false,local_only=false,choices=Dict{String,String}(),tag_mode=:auto)
+        arguments=String[],targets=String[],offline=false,local_only=false,choices=Dict{String,String}(),tag_mode=:auto)
     root = realpath(root)
+    args = String[arguments...]
+    if action in (:add,:unstage,:branch,:switch,:worktree,:remote,:push_branch,:init,:clone,:uninit,:identity)
+        isempty(name) && isempty(message) && isempty(targets) && isempty(family) && isempty(choices) && !local_only && tag_mode === :auto || invalid("Unexpected options for $action")
+        req = (;action,root,name="",arguments=args,message="",family="",targets=String[],offline,local_only,choices=Dict{String,String}(),tag_mode)
+        return repository_intent(req)
+    end
+    isempty(args) || invalid("Unexpected arguments for $action")
     tag_mode in (:auto,:registry,:product,:local) || invalid("Unknown tag policy")
     offline && action in (:push,:pull) && invalid("Remote delivery unavailable offline")
     offline && action === :publish && !local_only && invalid("Use release to plan offline or reconnect to publish")
     line = action in (:maintenance,:hotfix,:fix,:bugfix,:work,:propagate) || action === :publish && !isempty(family)
     name = line ? String(name) : intent_name(root,action,String(name))
-    req = (;action,root,name,message=String(message),family=String(family),targets=String[targets...],
+    req = (;action,root,name,arguments=args,message=String(message),family=String(family),targets=String[targets...],
         offline,local_only,choices=Dict{String,String}(String(k)=>string(v) for (k,v) in choices),tag_mode)
     group = line ? intent_single(root) : intent_local(root,name)
     if action in (:status,:diff,:history)
@@ -207,7 +214,7 @@ function intent_plan(action::Symbol;root=get(ENV,"RAMURE_WORKSPACE",pwd()),name=
         isempty(name) && invalid("Enter a work name or version family")
         p = line_plan(root,action,name;family=isempty(family) ? nothing : req.family)
         return intent_record(req,group,:line,p,p.pin,
-            [intent_fields(p,(:root,:branch,:target,:base))],["Prepare local $(action) line"])
+            [intent_fields(p,(:root,:branch,:target,:base))],[action === :maintenance ? "Prepare local maintenance line" : "Prepare and select local $(action) line"])
     elseif action in (:release,:publish,:resume)
         return delivery_plan(req,group)
     end
@@ -217,10 +224,20 @@ end
 function apply_intent!(p,validate)
     q = p.payload
     kind = p.kind
-    if kind === :commit
+    if kind === :identity
+        apply_identity!(q)
+    elseif kind === :indexops
+        indexops_apply!(q)
+    elseif kind === :branches
+        branches_apply!(q)
+    elseif kind === :remotes
+        remotes_apply!(q)
+    elseif kind === :bootstrap
+        bootstrap_apply!(q)
+    elseif kind === :commit
         commit_group!(q)
     elseif kind === :line
-        apply_line!(q)
+        apply_line!(q;select=p.action !== :maintenance)
     elseif kind === :line_integration
         integrate_line!(q;validate)
     elseif kind === :patch
@@ -248,6 +265,7 @@ function apply_intent!(p,validate)
     else
         invalid("Unknown intent kind")
     end
+    isempty(p.members) && return (;state=:complete,summary="$(p.action) completed")
     return (;state=:complete,summary="$(p.action) completed for $(length(p.members)) repositories")
 end
 
@@ -259,6 +277,7 @@ function execute_intent!(review;expected,validate=test_candidates)
     p.pin == expected || invalid("Plan changed. Review the current state before continuing.")
     p.kind === :read && return (;state=:complete,summary=join(p.steps,". "))
     context = p.kind === :delivery ? Dict("release"=>p.payload.pin) : Dict{String,String}()
+    isempty(p.members) && return apply_intent!(p,validate)
     handle = ledger_begin!(p.members,p.action,p.name,p.pin;context)
     try
         result = apply_intent!(p,validate)
@@ -268,4 +287,30 @@ function execute_intent!(review;expected,validate=test_candidates)
         ledger_record!(handle,"interrupted";state=:failed)
         rethrow()
     end
+end
+
+function repository_intent(req)
+    action, root, args = req.action, req.root, req.arguments
+    req.offline && action in (:clone,:push_branch) && invalid("Remote delivery unavailable offline")
+    operation = [String(action); args]
+    group = Pair{String,String}[]
+    if action in (:init,:clone,:uninit)
+        kind,plan = :bootstrap,bootstrap_plan(root,operation)
+    else
+        group = intent_single(root)
+        if action === :identity
+            kind,plan = :identity,identity_plan(root,args)
+        elseif action in (:add,:unstage)
+            kind,plan = :indexops,indexops_plan(root,operation)
+        elseif action in (:branch,:worktree,:switch)
+            kind,plan = :branches,branches_plan(root,operation)
+        else
+            params = action === :push_branch ? ["push-branch";args] : args
+            kind,plan = :remotes,remotes_plan(root,params)
+        end
+    end
+    if action in (:branch,:worktree) || (action in (:remote,:identity) && isempty(args))
+        kind = :read
+    end
+    intent_record(req,group,kind,plan,plan.pin,plan.rows,plan.steps;external=plan.external)
 end

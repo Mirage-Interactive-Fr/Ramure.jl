@@ -2,22 +2,63 @@
 
 [![CI](https://github.com/Mirage-Interactive-Fr/Ramure.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/Mirage-Interactive-Fr/Ramure.jl/actions/workflows/CI.yml)
 
-**Ramure 0.3.0 coordinates work across Julia repositories without taking over
-Git.** It provides reviewed local checkouts and integrations, offline workspace
-inspection, explicit version preparation, maintenance lines, separate remote
-delivery, CI gates and registration recovery. Each repository keeps its own
-branches, commits, tags and version.
+**Ramure 0.3.1** coordinates work across Julia repositories. Each repository
+keeps its own branches, commits, tags and version. Adopt it midway through
+a project or return to ordinary Git at any time.
 
-[Quick start](#quick-start) · [Multiple repositories](#multiple-repositories) ·
+**Visual guides** · [Daily commands](docs/daily-work.svg) · [Branches and hotfixes](docs/branches-and-hotfixes.svg) · [Coordinated releases](docs/coordinated-releases.svg)
+
+[Quick start](#quick-start) · [Upgrading](#upgrading-from-0211-to-030) ·
+[Multiple repositories](#multiple-repositories) ·
 [Offline work](#daily-work-and-offline-operation) · [Releases](#versions-and-releases) ·
 [Maintenance](#maintenance-lines-hotfixes-and-patches) · [CI](#ci-gates) ·
 [Registration](#registration) · [Recovery](#error-recovery-and-audit) ·
 [Tests](#tests) · [Reference](#reference)
 
+## Upgrading from 0.2.11 to 0.3.0
+
+**0.3.0 introduced breaking changes.** Your repository history stays intact.
+
+| What changed | How to migrate |
+| --- | --- |
+| The plain status report changed. | Parse `ramure status --json` and check `summary.schema == 1` instead of scraping the text. |
+| The new publish workflow delivers to configured origins by default. | Choose `ramure publish NAME --local` to defer delivery or `--dry-run` to inspect. The legacy `publish NAME --test` remains local. |
+| Reviewed commands ask for confirmation at a terminal. | In scripts, preview with `--dry-run --json` and pass the approved `summary.pin` to the same command with `--expect PIN`. Replan after any change. |
+| Julia treats 0.3 as a new compatibility series. | Change the Ramure bound under `[compat]` to `"0.3"`, or `"0.3.1"` if you require the new commands. |
+
+[Legacy v0.2 command forms](#legacy-v02-command-forms) remain available.
+Finish pending operations with their original version before upgrading.
+
+### Fixed and added in 0.3.1
+
+* Reviewed repository-local intents now cover staging and unstaging, branch and
+  worktree inspection, clean branch switches, remote configuration, work-branch
+  delivery, fresh initialization, cloning, local-only uninitialization and
+  repository-local author identity. The CLI exposes the same operations through
+  Ramure verbs; Git remains an internal backend.
+* The intent forms of `hotfix`, `fix`, `bugfix` and `work` select the resulting
+  work branch automatically after approval. Maintenance lines still do not
+  switch the checkout implicitly.
+* General registration verification now checks Registrator evidence against the
+  exact General pull-request snapshot, including the PR head revision and the
+  package name, UUID, version, commit and tree. Evidence from a moving branch or
+  a different tree is rejected instead of being treated as proof of the
+  approved release. Fresh status is still required before any retry.
+* Standalone operation includes an embedded Git fallback, so a fresh directory
+  can be initialized and committed without a system Git installation or a
+  global author. `ramure identity [NAME EMAIL]` sets only the repository-local
+  author. Remote and index operations never use force.
+* `intent_plan` gains `arguments` and the repository-local actions described
+  below. The `intent_summary` and `execute_intent!` signatures, the public
+  summary projection, and all other existing API signatures remain unchanged.
+
 ## Quick start
 
-Requires Julia 1.13+ and Git 2.31+. Install the CLI from General in the Julia
-REPL's package mode, and put `~/.julia/bin` on `PATH` if necessary:
+Requires Julia 1.13+. Git is an internal implementation detail: Ramure can use
+an optional compatible system Git 2.38 or newer, and otherwise uses its embedded
+fallback. You do not need to install or invoke Git yourself. Install the CLI
+from General in the Julia REPL's package mode, and put `~/.julia/bin` on `PATH`
+if necessary:
 
 ```text
 pkg> app add Ramure
@@ -28,30 +69,65 @@ The library is a separate installation for Julia scripts:
 to your project. Check the installation with `ramure --version` and
 `ramure --help`.
 
-Open an existing Julia Git repository and preview initialization:
+Open an existing Julia repository and preview its legacy activation, or inspect
+its local state:
 
 ```sh
 ramure init --dry-run
 ramure status --offline
 ```
 
+For a fresh directory that is not yet a repository, `ramure init` is instead a
+reviewed intent with no arguments. Preview it, then apply the printed pin; use
+`ramure clone URL DEST` to create a repository from a URL. In an existing
+repository, `ramure init` retains the legacy local/shared activation behavior.
+`ramure uninit` removes only the local Ramure schema registration; it does not
+remove history, branches, remotes or project files.
+
+With no Project.toml, fresh initialization starts a local `dev` branch and
+activates Ramure in this clone. Create your first file before staging it.
+
+A fresh local workflow needs no repository-client commands:
+
+```sh
+ramure init --dry-run
+ramure init --expect PIN
+ramure identity "Example Author" "author@example.org" --dry-run
+ramure identity "Example Author" "author@example.org" --expect PIN
+# After creating the initial project files:
+ramure add . --dry-run
+ramure add . --expect PIN
+ramure commit -m "Initial revision" --dry-run
+ramure commit -m "Initial revision" --expect PIN
+ramure branch
+ramure worktree
+```
+
+Each preview prints the pin required by its own apply command. To start from a
+remote instead, use `ramure clone URL DEST` and then run the other commands from
+`DEST`. Remote configuration is reviewed with `ramure remote`; an enabled work
+branch is delivered with `ramure push --branch BRANCH`.
+
 | Goal | Command | Result |
 | --- | --- | --- |
 | Keep activation in this clone | `ramure init --local` | Sets `ramure.schema=1` in the clone's local Git configuration |
-| Share settings with contributors | `ramure init --shared` | Adds a `[ramure]` table to the root `Project.toml` for review and commit |
+| Share settings with contributors | `ramure init --shared` | Adds a `[ramure]` table to the root `Project.toml` for review and a reviewed Ramure commit |
 | Prefer shared settings when safe | `ramure init` | Falls back to local registration when shared initialization is unsafe |
 
-Initialization does not stage files, change branches, install dependencies or
-require a remote or an existing commit. Existing branches, commits and tags
-remain ordinary Git objects; no history conversion is required. To apply only
-the reviewed initialization, repeat the same mode flags with
-`ramure init --expect PIN`, using the digest printed after `Review`.
+Legacy initialization in an existing repository does not stage files, change
+branches, install dependencies or require a remote or an existing commit. Fresh
+`ramure init` bootstraps only the reviewed local repository and Ramure metadata;
+it does not stage files, install dependencies or require a remote or an existing
+commit. Existing branches, commits and tags remain ordinary Git objects; no
+history conversion is required. To apply only the reviewed legacy
+initialization, repeat the same mode flags with `ramure init --expect PIN`,
+using the digest printed after `Review`.
 
 ### Multiple repositories
 
 Create or edit `Project.toml` in the workspace directory. Paths are relative to
-that file; use the exact credential-free origin URLs from
-`git remote get-url origin` in the clones.
+that file; use the exact credential-free origin URLs reported by `ramure remote`
+in the clones.
 
 ```toml
 [ramure.repositories.Physics]
@@ -69,18 +145,20 @@ members = ["Game", "Physics"]
 Game = ["Physics"]
 ```
 
-Run commands from this workspace directory, or select it with `--root PATH` or
-`RAMURE_WORKSPACE`. Only listed members participate. `depends_on` controls
-ordering, not membership, and Julia's package manager still controls dependency
-resolution.
+Run grouped commands from this workspace directory, or select it with
+`--root PATH` or `RAMURE_WORKSPACE`. Repository-local actions such as `add`,
+`switch`, `remote` and `identity` instead take `--root` set to the member
+repository. Only listed members participate. `depends_on` controls ordering, not
+membership, and Julia's package manager still controls dependency resolution.
 
 ### A reviewed first feature
 
-The following is the 0.3.0 intent workflow. `PIN` below means the exact digest
-printed by the preceding preview; keep the root, name, choices and flags
-unchanged when applying it. A non-interactive write command without `--expect`
-only prints a preview. On a TTY, approval is explicit. `--dry-run` and
-`--expect` are alternatives, not a pair.
+The following is the reviewed intent workflow introduced in 0.3.0 and extended
+in 0.3.1. `PIN` below means the exact digest printed by the preceding preview;
+keep the root, name, arguments, choices and flags unchanged when applying it.
+Each write preview has its own pin. A non-interactive write command without
+`--expect` only prints a preview. On a TTY, approval is explicit. `--dry-run`
+and `--expect` are alternatives, not a pair.
 
 ```sh
 # Select or create feature/navigation using local refs only.
@@ -91,8 +169,12 @@ ramure checkout --name navigation --offline --expect PIN
 ramure prepare navigation --offline --set Physics=patch --set Game=2.0.0 --dry-run
 ramure prepare navigation --offline --set Physics=patch --set Game=2.0.0 --expect PIN
 
-# Edit code, review the Project.toml and code diffs, and stage with Git.
+# Edit code and review the grouped Project.toml and code diffs.
 ramure diff --offline
+# Repeat the add preview/apply for each member, replacing MEMBER with its
+# repository path and using the pin printed by that member's preview.
+ramure add . --root MEMBER --dry-run
+ramure add . --root MEMBER --expect PIN
 ramure commit --name navigation -m "Prepare navigation" --dry-run
 ramure commit --name navigation -m "Prepare navigation" --expect PIN
 
@@ -107,9 +189,12 @@ ramure release navigation --dry-run
 `prepare` changes only reviewed `Project.toml` bytes. It does not stage or
 commit them, and it refuses dirty worktrees. `commit` commits only the exact
 staged content, skips members with an empty index, and refuses unresolved
-conflicts or files with both staged and unstaged edits. Ordinary Git commits
-remain valid. Candidate validation runs trusted project code; the CLI's default
-validator tests the exact candidate commits and may use Julia's package manager.
+conflicts or files with both staged and unstaged edits. Commits created through
+Ramure remain ordinary repository commits. Candidate validation runs trusted
+project code; the CLI's default validator tests the exact candidate commits and
+may use Julia's package manager. Run `ramure add` from each participating
+repository root, with paths relative to that root; `ramure unstage` uses the
+same path rules and never discards worktree edits.
 
 When the integrated versions are ready, preview local publication and then
 delivery as separate decisions. Local publication expects the reviewed
@@ -134,10 +219,12 @@ operations below for local-only checkout, integration and version preparation.
 Non-local `publish` can send pending integration commits, publish locally, send
 publication refs and submit configured registrations in dependency order. CI or
 registration can leave the result `pending`; resume with a fresh reviewed plan,
-or use `--wait` on a regular publish. `ramure push NAME` is the Git-only
+or use `--wait` on a regular publish. `ramure push NAME` is the branch-delivery
 alternative after a completed local integration or publication; it does not
 submit registrations. Use non-local `publish` or `resume` when registration
-must also be reconciled.
+must also be reconciled. For an individual enabled work branch, use
+`ramure push --branch BRANCH`; it sends only that fast-forward branch to
+`origin`, without tags or force, and does not submit registrations.
 
 ### Reviewed intent API
 
@@ -145,20 +232,75 @@ CLI and graphical clients use the same projection and approval contract.
 The signatures are:
 
 ```text
-intent_plan(action::Symbol; root=get(ENV, "RAMURE_WORKSPACE", pwd()),
+intent_plan(action::Symbol; root=pwd(), arguments=String[],
     name="", message="", family="", targets=String[], offline=false,
     local_only=false, choices=Dict{String,String}(), tag_mode=:auto)
 intent_summary(plan)
 execute_intent!(review; expected, validate=test_candidates)
 ```
 
-`intent_summary` exposes only `schema`, `action`, `name`, `root`, `pin`, `rows`,
-`steps` and `external`; credentials and implementation payloads are not part of
-that public projection. `execute_intent!` rebuilds the request, requires the
-approved pin to match and uses `test_candidates` as its default validator.
-Callers can supply a different validator for the exact candidate rows. Read-only
-plans return without creating a ledger entry; write plans record their result or
-interruption in the intent ledger.
+`arguments` contains only the arguments for the selected action; it does not
+repeat the action name. The repository-local actions added in 0.3.1 are:
+
+| Action | `arguments` | Reviewed effect |
+| --- | --- | --- |
+| `:add` | Local repository-relative paths, for example `["."]` or `["src", "Project.toml"]` | Stage only the reviewed literal paths. Paths cannot escape the repository; no force is used. |
+| `:unstage` | Local repository-relative paths, for example `["."]` | Unstage only the reviewed paths without resetting worktree files. |
+| `:branch` | `[]` | List local branches, tips, upstream labels and occupying worktrees. |
+| `:worktree` | `[]` | List registered worktrees and their local state. |
+| `:switch` | `[branch]` | Switch a clean checkout to an existing local branch without overwriting local work. |
+| `:remote` | `[]` to list, or `["add", name, url]`, `["set-url", name, url]`, `["remove", name]` | Inspect or change reviewed remote configuration. Listing and public rows redact credentials, queries and fragments. |
+| `:push_branch` | `[branch]` | Send one enabled work branch to `origin` by fast-forward only, without tags or force. Protected integration and publication lines are refused. |
+| `:init` | `[]` | Initialize a fresh, non-repository directory. Existing repositories retain the legacy `init` behavior. |
+| `:clone` | `[url, destination]` | Clone the reviewed URL into the requested destination. |
+| `:uninit` | `[]` | Remove only the local Ramure schema registration; project files and repository history are left alone. |
+| `:identity` | `[]` to inspect, or `[NAME, EMAIL]` | Inspect or set the repository-local author used for future commits. |
+
+For example, staging the whole current repository is a reviewed Ramure action,
+not a shell command:
+
+```julia
+using Ramure
+review = intent_plan(:add; root="/work/Physics", arguments=["."])
+summary = intent_summary(review)
+execute_intent!(review; expected=review.pin)
+```
+
+All other intent action signatures and the existing API, including
+`execute_intent!` and `intent_summary`, are unchanged; the automatic work-branch
+selection described above is the intentional 0.3.1 behavior change.
+`intent_summary` exposes only `schema`,
+`action`, `name`, `root`, `pin`, `rows`, `steps` and `external`; credentials and
+implementation payloads are not part of that public projection.
+`execute_intent!` rebuilds the request, requires the approved pin to match and
+uses `test_candidates` as its default validator. Callers can supply a different
+validator for the exact candidate rows. Read-only plans return without creating
+a ledger entry; write plans record their result or interruption in the intent
+ledger.
+
+The CLI verbs match the action names, with these spellings and distinctions:
+
+| CLI | Action |
+| --- | --- |
+| `ramure add PATH...`, `ramure unstage PATH...` | `:add`, `:unstage` |
+| `ramure branch`, `ramure worktree` | `:branch`, `:worktree` |
+| `ramure switch BRANCH` | `:switch` |
+| `ramure remote`, `ramure remote add NAME URL`, `ramure remote set-url NAME URL`, `ramure remote remove NAME` | `:remote` |
+| `ramure push --branch BRANCH` | `:push_branch` |
+| `ramure init` | `:init` only for a fresh non-repository; existing repositories use legacy initialization |
+| `ramure clone URL DEST` | `:clone` |
+| `ramure uninit` | `:uninit` |
+| `ramure identity [NAME EMAIL]` | `:identity` |
+
+Write forms accept the usual reviewed `--dry-run` / `--expect PIN` approval
+flow and `--root PATH` where applicable. There is no force variant. The intent
+forms of `hotfix`, `fix`, `bugfix` and `work` automatically select their work
+branch after approval; use `ramure switch BRANCH` for an explicit switch to an
+existing local branch.
+
+The backend selects a system Git 2.38 or newer for merge-tree support. Otherwise
+it runs a private copy. `Ramure.git_cmd()` returns a fresh command with the
+required environment for that child process only.
 
 ## Daily work and offline operation
 
@@ -177,8 +319,8 @@ Ahead/behind counts compare HEAD with cached
 Run `ramure fetch` in each clone when you intentionally want to refresh remote
 refs; fetching does not update the working tree. `pull` refuses dirty,
 diverged or otherwise unsafe checkouts and never stashes changes. `--offline`
-is rejected for `push` and `pull`; remote delivery requires a conscious
-online operation.
+is rejected for `push` (including `push --branch`) and `pull`; remote delivery
+requires a conscious online operation.
 
 The corresponding Julia API is:
 
@@ -252,8 +394,8 @@ The release phases have different authority:
    `Project.toml` edits that preserve unrelated bytes, including necessary
    internal dependency compatibility additions or widening. `apply_versions!(plan)`
    rechecks HEADs, branches, integration refs, file modes and hashes. It writes
-   no index, ref or remote and does not commit. Review, stage and commit the
-   result separately.
+   no index, ref or remote and does not commit. Review the result, stage it with
+   `ramure add`, and commit it with `ramure commit` separately.
 2. **`integrate` advances local integration refs.** Online integration checks
    origins; offline integration uses the local-ref protocol above. The
    integration branch must not be occupied by another worktree; publication
@@ -351,19 +493,26 @@ work_prefixes = ["feature/", "fix/", "bugfix/", "hotfix/", "work/"]
 Families accept an optional leading `v`. A custom `maintenance_suffix` changes
 the maintenance branch suffix. Preview every write with `--dry-run`, then apply
 the printed pin with `--expect PIN`. These commands create or verify a local
-branch and record its target; they do **not** switch the worktree, move an
-existing branch, rewrite history or contact a remote. Switch with Git before
-editing:
+branch and record its target; they do not move an existing branch, rewrite
+history or contact a remote. The reviewed intent forms of `hotfix`, `fix`,
+`bugfix` and `work` select the resulting work branch automatically; maintenance
+lines do not. Use `ramure switch` for an explicit switch to an existing local
+branch:
 
 ```sh
 ramure maintenance 1.2 --dry-run
 ramure maintenance 1.2 --expect PIN
-git switch v1.2/dev
+ramure switch v1.2/dev --dry-run
+ramure switch v1.2/dev --expect PIN
 
 ramure hotfix overflow 1.2 --dry-run
 ramure hotfix overflow 1.2 --expect PIN
-git switch hotfix/overflow
-# Edit, review, stage and commit the correction.
+# The approved hotfix intent selects hotfix/overflow automatically.
+# Edit, review, stage and commit the correction with Ramure.
+ramure add . --dry-run
+ramure add . --expect PIN
+ramure commit -m "Correct overflow" --dry-run
+ramure commit -m "Correct overflow" --expect PIN
 ```
 
 Planning refuses dirty or busy checkouts, occupied branches, namespace
@@ -390,8 +539,14 @@ published as patches rather than integrated into those tags.
 
 ### Publish a maintenance patch
 
-Commit the next patch version in the maintenance branch's `Project.toml` before
-planning. For family `1.2`, the branch tip is the candidate, the functional
+After integrating the code correction, run `ramure propagate overflow dev 1.3`
+if both targets need the fix. Run `ramure switch v1.2/dev` before editing the
+version. The first patch can create the remote maintenance line when its
+functional tag is present and the line was never tracked locally.
+
+Edit the next patch version in the maintenance branch's `Project.toml`, then
+stage and commit it with `ramure add` and `ramure commit` before planning. For
+family `1.2`, the branch tip is the candidate, the functional
 baseline is `v1.2.0` or `v1.2`, and the declared version must be exactly the
 next patch after the latest previous family tag. Package name and UUID must
 remain stable.
@@ -442,7 +597,10 @@ already-applied changes block the plan.
 
 The line API consists of `line_plan`, `apply_line!`, `work_target`,
 `propagation_plan`, `propagate!`, `patch_plan` and `publish_patch!`, plus the
-module-qualified line-integration functions above.
+module-qualified line-integration functions above. Its existing lower-level
+`apply_line!` behavior is unchanged; automatic work-branch selection is a
+property of the reviewed intent executor, not a new default for direct line-API
+callers.
 
 ## CI gates
 
@@ -517,11 +675,16 @@ provider = "general"
 
 General requires a credential-free `github.com` origin. The built-in adapter
 uses `gh` to verify the package commit and tree, tag target, General identity,
-version tree and matching requests. The built-in submit adapter creates a
-`@JuliaRegistrator register` commit comment and never creates a tag; the
-submission wrapper avoids repeating an existing matching request or comment.
-TagBot is responsible for the General version tag. The built-in General adapter
-is for a root package; a package subdirectory needs a caller-supplied adapter.
+version tree and matching requests. For Registrator evidence, 0.3.1 reads the
+General package metadata at the exact pull-request head revision and checks the
+approved package name, UUID, version, commit and tree against that immutable
+snapshot. A moving branch, an unavailable linked PR, or different PR files do
+not verify the release and block the affected registration decision. The
+built-in submit adapter creates a `@JuliaRegistrator register` commit comment
+and never creates a tag; the submission wrapper avoids repeating an existing
+matching request or comment. TagBot is responsible for the General version tag.
+The built-in General adapter is for a root package; a package subdirectory needs
+a caller-supplied adapter.
 
 A local registry uses an explicit name and publish-owned tags:
 
@@ -577,9 +740,10 @@ client.
 
 If an operation stops:
 
-1. Stop overlapping writers. Inspect `ramure status --offline`, each `git
-   status`, current branches, worktrees, local refs and remote refs. Preserve
-   journals and receipts until their state is understood.
+1. Stop overlapping writers. Inspect `ramure status --offline`,
+   `ramure branch`, `ramure worktree`, `ramure remote` and
+   `ramure history --offline` for each affected repository. Preserve journals
+   and receipts until their state is understood.
 2. Resolve dirty files, conflicts, occupied branches, changed heads or unexpected
    remote refs explicitly. A changed plan needs a new preview and approval; do
    not reuse an old pin to authorize different content.
@@ -599,9 +763,9 @@ The recovery artifacts have distinct roles:
 | `ramure-ledger/<id>.toml` | New intent audit record replicated to every member's common Git directory. `ledger_list(root; pending_only=false)` lists records newest first; a hard interruption can leave `:pending`, while a caught failure is recorded as failed. Delivery records may carry release review context used by `resume` |
 | `ramure-registration-<digest>.toml` | Durable registration state and attempt count. Observe fresh remote evidence before any retry |
 
-For new intent operations, preview the same root, name, choices and flags, then
-apply the pin printed for that recovered plan; an unchanged plan keeps its
-original pin. `execute_intent!(review; expected, validate=test_candidates)`
+For new intent operations, preview the same root, name, arguments, choices and
+flags, then apply the pin printed for that recovered plan; an unchanged plan
+keeps its original pin. `execute_intent!(review; expected, validate=test_candidates)`
 rebuilds the plan and rejects a changed pin. The ledger is an audit and
 coordination record, not an automatic rollback mechanism. Delivery resume can
 use its recorded release context when the operation journal is absent or already
@@ -645,17 +809,20 @@ inputs. No recovery path authorizes discarding user work.
 
 The Binaries workflow builds Linux and macOS archives for x86-64 and ARM64,
 plus Windows x86-64. Verify an archive against `SHA256SUMS` before unpacking,
-keep the bundle together and add its `bin` directory to `PATH`. Git and a
-compatible Julia installation are needed for development. A successful TagBot
-run selects a release published during that run; if several versions are
-released together, dispatch Binaries once per tag. To recover an interrupted
-upload, rerun the failed publish job while its original artifacts are available
-(three days). Existing files must match; a complete release is left untouched.
+keep the bundle together and add its `bin` directory to `PATH`. A compatible
+Julia installation is needed for development. Ramure includes its embedded Git
+fallback; an optional compatible system Git 2.38 or newer can be selected
+without making Git part of the user workflow. A successful TagBot run selects
+a release published during that run; if several versions are released together,
+dispatch Binaries once per tag. To recover an interrupted upload, rerun the
+failed publish job while its original artifacts are available (three days).
+Existing files must match; a complete release is left untouched.
 
-Local activation can be removed with
-`git config --local --unset ramure.schema`. Shared initialization preserves
-existing settings and refuses linked, conflicted or unsafe `Project.toml`
-files. Local registration is shared by linked worktrees.
+Local activation can be removed by previewing `ramure uninit --dry-run` and
+applying its pin with `ramure uninit --expect PIN`; this clears only the local
+Ramure schema registration. Shared initialization preserves existing settings
+and refuses linked, conflicted or unsafe `Project.toml` files. Local
+registration is shared by linked worktrees.
 
 To synchronize a tracked branch, run `ramure fetch`, inspect `ramure plan sync`,
 then apply only a clean fast-forward with `ramure sync --expect PIN`. Diverged
@@ -766,11 +933,11 @@ through a trusted channel. The Julia API is `qualify!` and
 
 ### Legacy v0.2 command forms
 
-Ramure 0.3.0 keeps distinct legacy forms on their original handler for
+Ramure 0.3.1 keeps distinct legacy forms on their original handler for
 compatibility. They do not acquire the new intent JSON projection, approval
 flow or intent ledger merely by being run beside the new commands.
 
-| Legacy form | 0.3.0 intent alternative or distinction |
+| Legacy form | 0.3.1 intent alternative or distinction |
 | --- | --- |
 | `ramure checkout NAME [--isolated] [--dry-run]` | Use `ramure checkout --name NAME [--offline] [--dry-run \| --expect PIN]` for the reviewed intent flow. Plain `checkout NAME` is still the old immediate handler; `--isolated` remains a legacy session option |
 | `ramure integrate NAME --test [--isolated] [--local-ahead] [--expect PIN]` | Use `ramure integrate NAME [--offline] [--dry-run \| --expect PIN]`; the intent executor supplies candidate validation. Exact `--test` forms stay legacy |
@@ -792,8 +959,8 @@ ramure push integrate navigation --expect PUSH_PIN
 Those commands use the original journal and review pins; they do not create new
 intent ledger entries. The original `plan checkout`, `plan integrate`, `plan adopt`, `adopt`, `plan
 push`, `plan test`, `test`, `run`, `new script`, `resolve`, `docs`, `qualify`,
-`qualification`, `fetch`, `plan sync`, `sync`, `doctor`, `check`, `init` and
-`status julia` forms remain available as documented above. Integration,
+`qualification`, `fetch`, `plan sync`, `sync`, `doctor`, `check`, existing-repository
+`init` and `status julia` forms remain available as documented above. Integration,
 adoption and push plans can contact origins; checkout and resume verify origins
 before modifying online checkouts. Other planning commands use local refs.
 Existing local merges can still be reviewed with `ramure plan adopt NAME` and

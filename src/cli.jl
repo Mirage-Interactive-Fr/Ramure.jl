@@ -56,6 +56,9 @@ function cli(args, io)
     elseif length(args) == 2 && first(args) in ("checkout","init") && last(args) in ("--help","-h")
         println(io,USAGE)
     elseif first(args) == "init"
+        if !success(pipeline(`$(git_cmd()) rev-parse --git-dir`;stdout=devnull,stderr=devnull))
+            return interactive_cli(args,io)
+        end
         flags = args[2:end]
         expected = nothing
         if length(flags) >= 2 && flags[end-1] == "--expect"

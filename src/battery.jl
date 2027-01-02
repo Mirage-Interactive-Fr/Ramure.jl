@@ -31,7 +31,7 @@ end
 
 function battery_snapshot(row,dir)
     # A local clone retains export-ignore files and has a private writable index.
-    run(`git clone -q --shared --no-checkout -- $(row.dir) $dir`)
+    run(`$(git_cmd()) clone -q --shared --no-checkout -- $(row.dir) $dir`)
     git(dir,"switch","--quiet","--detach",row.head)
     git(dir,"rev-parse","HEAD") == row.head || invalid("Unexpected test revision")
     return dir

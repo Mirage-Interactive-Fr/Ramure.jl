@@ -5,6 +5,7 @@ module Ramure
 
 using TOML
 import Pkg
+import Git
 using SHA: sha256
 using FileWatching.Pidfile: mkpidlock
 export init_repo!
@@ -40,6 +41,7 @@ include("project.jl")
 include("qualification.jl")
 include("sessions.jl")
 include("targets.jl")
+include("backend.jl")
 include("git.jl")
 include("initialization.jl")
 include("workspace.jl")
@@ -60,6 +62,10 @@ include("version_preparation.jl")
 include("registration.jl")
 include("delivery.jl")
 include("intents.jl")
+include("indexops.jl")
+include("branches.jl")
+include("remotes.jl")
+include("bootstrap.jl")
 include("interactive.jl")
 include("cli.jl")
 

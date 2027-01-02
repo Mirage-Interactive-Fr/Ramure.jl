@@ -3,7 +3,7 @@
 # disposable index; only the final compare-and-swap ref transaction writes refs.
 
 function _propagation_command(root, args...; index=nothing)
-    cmd = Cmd(vcat(String["git", "--no-pager", "--no-optional-locks", "--no-replace-objects",
+    cmd = git_command(vcat(String["--no-pager", "--no-optional-locks", "--no-replace-objects",
                          "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
                          "-C", String(root)], String[args...]))
     return isnothing(index) ? cmd : addenv(cmd, "GIT_INDEX_FILE"=>String(index))

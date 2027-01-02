@@ -24,7 +24,7 @@ function documentation_pages(root=pwd())
     end
     isempty(blobs) && invalid("No committed Markdown pages in docs/src")
     input = IOBuffer(join((b.oid*"\n" for b in blobs)))
-    cmd = `git --no-optional-locks --no-replace-objects -C $dir cat-file --batch`
+    cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -C $dir cat-file --batch`
     data = IOBuffer(read(pipeline(cmd;stdin=input)))
     pages = map(blobs) do b
         readline(data) == "$(b.oid) blob $(b.size)" || invalid("Unexpected documentation object")

@@ -141,7 +141,7 @@ function scratch_parent(root)
         islink(path) && invalid("Linked scratch directory: $path")
     end
     if ispath(joinpath(root, ".git")) &&
-       success(pipeline(`git --no-optional-locks -C $root check-ignore -q -- .ramure/env/Project.toml`;
+       success(pipeline(`$(git_cmd()) --no-optional-locks -C $root check-ignore -q -- .ramure/env/Project.toml`;
                         stdout=devnull, stderr=devnull))
         mkpath(dir)
         return dir

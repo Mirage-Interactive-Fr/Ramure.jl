@@ -2,10 +2,12 @@
 # and work lines. Plans are read-only. apply_line! creates the branch ref
 # under the repository lock after revalidating the plan pin and records the
 # branch's target in the common Git directory, as a ref when possible and as
-# a file otherwise. integrate_line_plan and integrate_line! merge a recorded
-# work branch into its target line through a reviewed candidate commit. No
-# operation rewrites history, resets a worktree, moves an existing branch or
-# contacts a remote. Versioned patch publication is handled separately.
+# a file otherwise; with select=true it also selects a work line in a clean
+# checkout, while maintenance lines are never selected. integrate_line_plan
+# and integrate_line! merge a recorded work branch into its target line
+# through a reviewed candidate commit. No operation rewrites history, resets
+# a worktree, moves an existing branch or contacts a remote. Versioned patch
+# publication is handled separately.
 
 const LINE_KINDS = (:maintenance, :hotfix, :fix, :bugfix, :work)
 const LINE_METADATA_PREFIX = "refs/ramure/line/"
@@ -21,7 +23,7 @@ function line_oid(root, ref)
 end
 
 function line_ancestor(root, ancestor, descendant)
-    cmd = `git --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root merge-base --is-ancestor $ancestor $descendant`
+    cmd = `$(git_cmd()) --no-optional-locks --no-replace-objects -c core.fsmonitor=false -C $root merge-base --is-ancestor $ancestor $descendant`
     return success(pipeline(cmd; stdout=devnull, stderr=devnull))
 end
 
@@ -350,15 +352,20 @@ function line_plan(root, kind::Symbol, name; family=nothing)
 end
 
 """
-    apply_line!(plan)
+    apply_line!(plan; select=false)
 
 Create the planned line branch under the repository lock after revalidating
 the plan pin. An existing branch is verified but never moved. The branch's
 target is recorded in the common Git directory, as a `refs/ramure/line/...`
-ref when the ref name is valid and as a TOML file otherwise. Returns the
+ref when the ref name is valid and as a TOML file otherwise. With
+`select=true`, a hotfix, fix, bugfix or work line is also checked out after a
+final cleanliness recheck, using Git's non-overwriting switch options; a
+maintenance line refuses the option and is never selected. Returns the
 revalidated plan.
 """
-function apply_line!(plan)
+function apply_line!(plan; select=false)
+    select && plan.kind == :maintenance &&
+        invalid("Maintenance lines are never selected automatically")
     line_revalidate(plan)
     root = plan.root
     return with_locks([root => ""]) do
@@ -391,7 +398,7 @@ function apply_line!(plan)
             fallback = true
         end
         text = String(take!(commands))
-        isempty(text) || run(pipeline(`git -C $root update-ref --no-deref --stdin -m "Ramure line"`;
+        isempty(text) || run(pipeline(`$(git_cmd()) -C $root update-ref --no-deref --stdin -m "Ramure line"`;
             stdin=IOBuffer(text)))
         if fallback
             write_journal(line_metadata_file(root, branch),
@@ -401,6 +408,20 @@ function apply_line!(plan)
         expected = current.action == :create ? base : current.tip
         headref(root, branch) == expected || invalid("Unexpected revision for $branch")
         work_target(root, branch) == target || invalid("Could not record the target of $branch")
+        if select
+            # The ref transaction can run hooks that touch the checkout, so
+            # recheck cleanliness before moving it without overwriting work.
+            repo = inspect_repo(root)
+            repo.dirty && invalid("Uncommitted changes in $(repo.root)")
+            check_idle(root)
+            if repo.branch != branch
+                git(root, "-c", "submodule.recurse=false", "-c", "merge.autoStash=false",
+                    "switch", "--quiet", "--no-overwrite-ignore", "--no-guess", branch)
+            end
+            after = inspect_repo(root)
+            after.branch == branch && after.head == expected && !after.dirty ||
+                invalid("Could not select $branch at $root")
+        end
         return current
     end
 end
@@ -485,7 +506,7 @@ function integrate_line!(plan; validate)
         validate(deepcopy(rows)) === true || invalid("Candidate qualification failed")
         integrate_line_plan(root, branch).pin == plan.pin || invalid("Integration plan changed")
         input = "verify refs/heads/$branch $tip\nupdate refs/heads/$target $candidate $base\n"
-        run(pipeline(`git -C $root update-ref --no-deref --stdin -m "Ramure line integration"`;
+        run(pipeline(`$(git_cmd()) -C $root update-ref --no-deref --stdin -m "Ramure line integration"`;
             stdin=IOBuffer(input)))
         headref(root, target) == candidate || invalid("Unexpected target revision at $root")
         headref(root, branch) == tip || invalid("Line branch moved at $root")

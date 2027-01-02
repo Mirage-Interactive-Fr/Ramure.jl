@@ -19,18 +19,43 @@ ramure fix NAME [--dry-run | --expect PIN] [--json]
 ramure bugfix NAME [--dry-run | --expect PIN] [--json]
 ramure work NAME [--dry-run | --expect PIN] [--json]
 ramure propagate SOURCE TARGET... [--dry-run | --expect PIN] [--json]
+ramure add PATH... [--dry-run | --expect PIN] [--json]
+ramure unstage PATH... [--dry-run | --expect PIN] [--json]
+ramure branch [--json]
+ramure worktree [--json]
+ramure switch BRANCH [--dry-run | --expect PIN] [--json]
+ramure remote [--json]
+ramure remote add NAME URL [--dry-run | --expect PIN] [--json]
+ramure remote set-url NAME URL [--dry-run | --expect PIN] [--json]
+ramure remote remove NAME [--dry-run | --expect PIN] [--json]
+ramure identity [NAME EMAIL] [--dry-run | --expect PIN] [--json]
+ramure push --branch BRANCH [--dry-run | --expect PIN] [--json]
+ramure init [--dry-run | --expect PIN] [--json]
+ramure clone URL DEST [--dry-run | --expect PIN] [--json]
+ramure uninit [--dry-run | --expect PIN] [--json]
 
 Common options: --root PATH, --name NAME, --offline, --local, --json,
 --dry-run, and --expect PIN. Release and prepare accept repeated
 --set PACKAGE=CHANGE (or --choice PACKAGE=CHANGE). Publish accepts
 --family FAMILY and --tag-mode auto|registry|product|local. Propagate
-accepts repeated --target TARGET. On a TTY, ambiguous names and
-release/prepare version choices prompt before approval. Distinct legacy
-v0.2 forms stay with the original handler; plain status uses this report."""
+accepts repeated --target TARGET. Add and unstage take one or more
+repository-relative paths (dot selects the whole repository), switch takes
+one local branch, and branch, worktree, remote or identity without
+arguments are read-only listings. Clone and push --branch contact a
+remote. Init on this path plans a fresh repository outside one; inside an
+existing repository init keeps the legacy handler. On a TTY, ambiguous
+names and release/prepare version choices prompt before approval.
+Distinct legacy v0.2 forms stay with the original handler; plain status
+uses this report."""
 
 const _INTENT_CLI_ACTIONS = (:status, :diff, :history, :commit, :checkout,
     :integrate, :push, :pull, :release, :prepare, :publish, :resume,
-    :maintenance, :hotfix, :fix, :bugfix, :work, :propagate)
+    :maintenance, :hotfix, :fix, :bugfix, :work, :propagate, :add, :unstage,
+    :branch, :worktree, :switch, :remote, :clone, :uninit, :identity)
+# Repository actions review one local checkout. init is routed by the legacy
+# handler and push_branch is spelled push --branch, so neither leads a verb.
+const _INTENT_CLI_REPOSITORY = (:add, :unstage, :branch, :worktree, :switch,
+    :remote, :push_branch, :init, :clone, :uninit, :identity)
 const _INTENT_CLI_READ_ONLY = (:status, :diff, :history, :release)
 const _INTENT_CLI_NAMED = (:status, :diff, :history, :commit, :checkout,
     :integrate, :push, :pull, :release, :prepare, :publish, :resume)
@@ -45,6 +70,7 @@ Base.@kwdef mutable struct _IntentCliRequest
     message::String = ""
     family::String = ""
     targets::Vector{String} = String[]
+    arguments::Vector{String} = String[]
     offline::Bool = false
     local_only::Bool = false
     choices::Dict{String,String} = Dict{String,String}()
@@ -155,10 +181,12 @@ function _intent_cli_parse(args)
     (isnothing(tokens) || isempty(tokens)) && _intent_cli_invalid()
     isempty(tokens) && _intent_cli_invalid()
     action = Symbol(first(tokens))
-    action in _INTENT_CLI_ACTIONS || _intent_cli_invalid("Unknown intent action")
+    (action in _INTENT_CLI_ACTIONS || action === :init) ||
+        _intent_cli_invalid("Unknown intent action")
     req = _IntentCliRequest(action=action)
     positional = String[]
     seen = Set{String}()
+    branch = ""
     function mark(key)
         key in seen && _intent_cli_invalid("Repeated intent option")
         push!(seen, key)
@@ -207,6 +235,9 @@ function _intent_cli_parse(args)
             mark("root"); req.root = value(inline)
         elseif option == "--name"
             mark("name"); req.name = value(inline)
+        elseif option == "--branch"
+            mark("branch"); branch = value(inline)
+            isempty(branch) && _intent_cli_invalid("Empty branch name")
         elseif option == "--family"
             mark("family"); req.family = value(inline)
         elseif option in ("--message", "-m")
@@ -286,8 +317,47 @@ function _intent_cli_parse(args)
             isempty(req.family) || _intent_cli_invalid("Repeated intent family")
             req.family = positional[2]
         end
+    elseif action === :push && !isempty(branch)
+        isempty(positional) || _intent_cli_invalid("Push --branch takes no positional name")
+        isempty(req.name) || _intent_cli_invalid("Name is not valid for this action")
+        req.action = :push_branch
+        action = :push_branch
+        req.arguments = [branch]
     elseif action === :push && length(positional) > 1 && first(positional) in ("dev", "integrate", "publish")
         _intent_cli_invalid("Legacy push modes use the original command handler")
+    elseif action in (:add, :unstage)
+        isempty(positional) && _intent_cli_invalid("Expected at least one repository path")
+        isempty(req.name) || _intent_cli_invalid("Name is not valid for this action")
+        req.arguments = copy(positional)
+    elseif action in (:branch, :worktree, :uninit, :init)
+        isempty(positional) || _intent_cli_invalid("Unexpected positional arguments")
+        isempty(req.name) || _intent_cli_invalid("Name is not valid for this action")
+    elseif action === :switch
+        length(positional) == 1 || _intent_cli_invalid("Expected exactly one branch name")
+        isempty(req.name) || _intent_cli_invalid("Name is not valid for this action")
+        req.arguments = copy(positional)
+    elseif action === :remote
+        isempty(req.name) || _intent_cli_invalid("Name is not valid for this action")
+        if isempty(positional)
+            req.arguments = String[]
+        elseif first(positional) in ("add", "set-url")
+            length(positional) == 3 ||
+                _intent_cli_invalid("Expected NAME URL after remote " * first(positional))
+            req.arguments = copy(positional)
+        elseif first(positional) == "remove"
+            length(positional) == 2 || _intent_cli_invalid("Expected NAME after remote remove")
+            req.arguments = copy(positional)
+        else
+            _intent_cli_invalid("Unknown remote action")
+        end
+    elseif action === :clone
+        length(positional) == 2 || _intent_cli_invalid("Expected clone URL DEST")
+        isempty(req.name) || _intent_cli_invalid("Name is not valid for this action")
+        req.arguments = copy(positional)
+    elseif action === :identity
+        length(positional) in (0, 2) || _intent_cli_invalid("Expected identity [NAME EMAIL]")
+        isempty(req.name) || _intent_cli_invalid("Name is not valid for this action")
+        req.arguments = copy(positional)
     else
         length(positional) <= 1 || _intent_cli_invalid()
         if !isempty(positional)
@@ -301,6 +371,14 @@ function _intent_cli_parse(args)
     end
     all(target -> !isempty(target) && !occursin(r"[[:cntrl:]]", target), req.targets) ||
         _intent_cli_invalid("Invalid intent target")
+    all(argument -> !isempty(argument) && !occursin(r"[[:cntrl:]]", argument), req.arguments) ||
+        _intent_cli_invalid("Invalid intent argument")
+    action in _INTENT_CLI_REPOSITORY && !isempty(req.name) &&
+        _intent_cli_invalid("Name is not valid for this action")
+    action in _INTENT_CLI_REPOSITORY && req.local_only &&
+        _intent_cli_invalid("Local option is not valid for this action")
+    !isempty(branch) && action !== :push_branch &&
+        _intent_cli_invalid("Branch option is only valid for push")
     allunique(req.targets) || _intent_cli_invalid("Repeated intent target")
     all(pair -> !occursin(r"[[:cntrl:]]", first(pair) * last(pair)), req.choices) ||
         _intent_cli_invalid("Invalid release choice")
@@ -323,8 +401,9 @@ end
 
 function _intent_cli_plan(req)
     return intent_plan(req.action; root=req.root, name=req.name, message=req.message,
-        family=req.family, targets=copy(req.targets), offline=req.offline,
-        local_only=req.local_only, choices=Dict{String,String}(req.choices), tag_mode=req.tag_mode)
+        family=req.family, arguments=copy(req.arguments), targets=copy(req.targets),
+        offline=req.offline, local_only=req.local_only,
+        choices=Dict{String,String}(req.choices), tag_mode=req.tag_mode)
 end
 
 function _intent_cli_public_summary(plan)
@@ -573,6 +652,14 @@ function _intent_cli_complete(req, io, input, interactive)
     req.action === :propagate && isempty(req.targets) && _intent_cli_invalid("Propagation targets required")
     allunique(req.targets) && all(target -> !isempty(target), req.targets) ||
         _intent_cli_invalid("Invalid propagation targets")
+    req.action in (:add, :unstage) && isempty(req.arguments) &&
+        _intent_cli_invalid("Repository paths required")
+    req.action in (:switch, :push_branch) && length(req.arguments) != 1 &&
+        _intent_cli_invalid("Branch name required")
+    req.action === :clone && length(req.arguments) != 2 &&
+        _intent_cli_invalid("Clone URL and destination required")
+    req.action === :identity && !(length(req.arguments) in (0, 2)) &&
+        _intent_cli_invalid("Identity takes NAME EMAIL")
     return true
 end
 
@@ -619,7 +706,8 @@ end
 
 function _intent_cli_decision(req, plan, io, input, interactive)
     req.dry_run && return (;kind=:preview, pin="")
-    readonly = plan.action in _INTENT_CLI_READ_ONLY && !plan.external
+    readonly = !plan.external && (plan.action in _INTENT_CLI_READ_ONLY ||
+        (plan.action in _INTENT_CLI_REPOSITORY && plan.kind === :read))
     editable = interactive && isempty(req.expected) && plan.action in (:release, :prepare)
     if !isempty(req.expected)
         req.expected == plan.pin || _intent_cli_invalid("Intent plan changed; review the new pin")
